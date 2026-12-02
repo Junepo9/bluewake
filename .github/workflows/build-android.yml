@@ -37,26 +37,29 @@ jobs:
           java-version: '17'
 
       # The runner image carries the Android SDK, but its command-line tools are
-      # not on PATH: call that sdkmanager directly, take the newest NDK, build-tools
-      # and platform it lists, and hand ANDROID_HOME to the builder.
+      # not on PATH: call that sdkmanager by path, and take the SDK root from where
+      # it lives. It gets the newest NDK, build-tools and platform it lists.
       - name: Install clang, ninja, cmake, the NDK, build-tools and a platform
         run: |
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends clang ninja-build cmake
-          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          sdkmanager=$(ls "$sdk"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)
-          echo "sdk: $sdk"
+          sdkmanager=$(ls /usr/local/lib/android/sdk/cmdline-tools/*/bin/sdkmanager 2>/dev/null | sort -V | tail -1)
+          test -n "$sdkmanager"
+          sdk=$(cd "$(dirname "$sdkmanager")/../../.." && pwd)
           echo "sdkmanager: $sdkmanager"
+          echo "Android SDK: $sdk"
           echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
-          yes | "$sdkmanager" --licenses > /dev/null || true
-          packages=$("$sdkmanager" --list 2>/dev/null)
-          ndk=$(printf '%s\n' "$packages" | sed -n 's/^ *\(ndk;[0-9][0-9.]*\).*/\1/p' | sort -V | tail -1)
-          build_tools=$(printf '%s\n' "$packages" | sed -n 's/^ *\(build-tools;[0-9][0-9.]*\).*/\1/p' | sort -V | tail -1)
-          platform=$(printf '%s\n' "$packages" | sed -n 's/^ *\(platforms;android-[0-9][0-9]*\).*/\1/p' | sort -V | tail -1)
-          echo "installing ${ndk:-no NDK} ${build_tools:-no build-tools} ${platform:-no platform}"
-          test -n "$ndk" && test -n "$build_tools" && test -n "$platform"
-          "$sdkmanager" --install "$ndk" "$build_tools" "$platform" > /dev/null
+          yes | "$sdkmanager" --sdk_root="$sdk" --licenses > /dev/null 2>&1 || true
+          "$sdkmanager" --sdk_root="$sdk" --list > /tmp/sdk-list.txt 2>&1 || true
+          ndk=$(grep -o 'ndk;[0-9][0-9.]*' /tmp/sdk-list.txt | sort -u | sort -V | tail -1)
+          build_tools=$(grep -o 'build-tools;[0-9][0-9.]*' /tmp/sdk-list.txt | sort -u | sort -V | tail -1)
+          platform=$(grep -o 'platforms;android-[0-9][0-9]*' /tmp/sdk-list.txt | sort -u | sort -V | tail -1)
+          echo "ndk=${ndk:-none} build-tools=${build_tools:-none} platform=${platform:-none}"
+          : "${ndk:?sdkmanager listed no NDK}"
+          : "${build_tools:?sdkmanager listed no build-tools}"
+          : "${platform:?sdkmanager listed no platform}"
+          "$sdkmanager" --sdk_root="$sdk" --install "$ndk" "$build_tools" "$platform" > /tmp/sdk-install.txt 2>&1 || { tail -40 /tmp/sdk-install.txt; exit 1; }
           ls "$sdk/ndk"
 
       - name: Build the APK
