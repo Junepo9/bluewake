@@ -1,0 +1,39 @@
+diff --git a/GXRuntime/graphics/aurora/lib/gfx/gxcore_draw.cpp b/GXRuntime/graphics/aurora/lib/gfx/gxcore_draw.cpp
+index c4376bf..96fa168 100644
+--- a/GXRuntime/graphics/aurora/lib/gfx/gxcore_draw.cpp
++++ b/GXRuntime/graphics/aurora/lib/gfx/gxcore_draw.cpp
+@@ -835,7 +835,13 @@ bool needs_early_depth_emulation(const gxc::PipelineKey& key) {
+ }
+ 
+ wgpu::RenderPipeline create_pipeline(const PipelineConfig& config) {
+-  const gxc::PipelineKey& key = config.key;
++  // Copy the key so destination alpha can be dropped on devices without
++  // dual-source blending (Mali-G51 et al.): the shader WGSL, the fragment
++  // output and the blend factors must all agree on a non-dual path, otherwise
++  // CreateShaderModule fails fatally on `enable dual_source_blending;`.
++  gxc::PipelineKey key = config.key;
++  if (!webgpu::g_dualSourceBlendingSupported)
++    key.shader.use_dst_alpha = 0;
+   // depthOnly 2: the ubershader for this fixed-function state (the key's
+   // shader is empty but for destination alpha), drawing any shader key.
+   const bool uber = config.depthOnly == 2u;
+@@ -845,7 +851,9 @@ wgpu::RenderPipeline create_pipeline(const PipelineConfig& config) {
+         "GX destination alpha requires WebGPU dual-source blending");
+   if (!uber && !depthOnly)
+     log_toon_pipeline(key);
+-  std::string wgsl = uber ? gxc::generate_uber_wgsl(key.shader.use_dst_alpha != 0) : gxc::generate_wgsl(key.shader);
++  std::string wgsl = uber ? gxc::generate_uber_wgsl(key.shader.use_dst_alpha != 0 &&
++                                                     webgpu::g_dualSourceBlendingSupported)
++                           : gxc::generate_wgsl(key.shader);
+   if (depthOnly) {
+     wgsl += "\n@fragment\nfn fs_depth_only() -> @location(0) vec4f {\n"
+             "    return vec4f(0.0);\n}\n";
+@@ -1038,7 +1046,7 @@ wgpu::RenderPipeline create_pipeline(const PipelineConfig& config) {
+   };
+ 
+   // GC subtract mode forces ONE/ONE with dst - src (Dolphin RenderState).
+-  const bool dual_source = key.shader.use_dst_alpha != 0;
++  const bool dual_source = key.shader.use_dst_alpha != 0 && webgpu::g_dualSourceBlendingSupported;
+   wgpu::BlendState blendState{};
+   if (key.blend_subtract != 0) {
+     blendState.color = {
