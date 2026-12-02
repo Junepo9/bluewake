@@ -1,0 +1,163 @@
+name: Build BlueWake Android APK
+
+# The app's APK, built with no disc and no game module: scripts/android/build_shell.py
+# packages the same app the player build makes (libmain.so, its Java and Aurora's
+# pipeline cache) and nothing that comes from a disc. The game module is translated
+# from the player's own disc on their own machine and stays with them, so no disc
+# image, no secret and no artifact holding game code belongs in CI (AGENTS.md,
+# "Personal builds stay personal").
+#
+# This APK is the app's shell: it installs, and it plays nothing until a game module
+# is built from a disc (docs/ANDROID.md). The second job is what shows it installs:
+# the APK is put on an emulator and its first-run screen has to come up there
+# (scripts/android/emulator_smoke_test.sh), so the artifact is a package a phone can
+# take, not just a zip that was built.
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Free up disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc
+          df -h
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # The runner image's Android SDK carries a preview platform and newer tools than
+      # this build is pinned to, so the NDK, build-tools and platform are installed
+      # into a clean SDK root: the versions scripts/android/Dockerfile pins (NDK r29,
+      # build-tools 36.0.0, android-36), which are the ones the Android port is built
+      # with. The runner's own command-line tools are not on PATH, so call them by path.
+      - name: Install clang, ninja, cmake, the NDK, build-tools and a platform
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends clang ninja-build cmake
+          sdkmanager=$(ls /usr/local/lib/android/sdk/cmdline-tools/*/bin/sdkmanager 2>/dev/null | sort -V | tail -1)
+          test -n "$sdkmanager"
+          sdk="$HOME/android-sdk"
+          mkdir -p "$sdk"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "sdkmanager: $sdkmanager; Android SDK: $sdk"
+          yes | "$sdkmanager" --sdk_root="$sdk" --licenses > /dev/null 2>&1 || true
+          install_any() {
+            local package
+            for package in "$@"; do
+              if "$sdkmanager" --sdk_root="$sdk" --install "$package" > /tmp/sdk-install.txt 2>&1; then
+                echo "$package"
+                return 0
+              fi
+            done
+            return 1
+          }
+          ndk=$(install_any "ndk;29.0.14206865" "ndk;27.3.13750724") || { echo "no NDK would install"; tail -20 /tmp/sdk-install.txt; exit 1; }
+          build_tools=$(install_any "build-tools;36.0.0" "build-tools;35.0.0") || { echo "no build-tools would install"; tail -20 /tmp/sdk-install.txt; exit 1; }
+          platform=$(install_any "platforms;android-36" "platforms;android-35") || { echo "no platform would install"; tail -20 /tmp/sdk-install.txt; exit 1; }
+          echo "installed $ndk $build_tools $platform"
+          ls "$sdk/ndk" "$sdk/build-tools" "$sdk/platforms"
+
+      - name: Build the APK
+        run: |
+          set -euo pipefail
+          python3 scripts/android/build_shell.py --out build/android --jobs "$(nproc)"
+
+      - name: Check the APK holds the app and no game module
+        run: |
+          set -euo pipefail
+          apk=build/android/BlueWake-app-shell.apk
+          test -s "$apk"
+          unzip -l "$apk" | grep -q 'lib/arm64-v8a/libmain.so'
+          if unzip -l "$apk" | grep -q 'libgGZLE01_recomp'; then
+            echo "the APK holds a game module: it must not be shared"; exit 1
+          fi
+          "$ANDROID_HOME"/build-tools/*/aapt2 dump badging "$apk" | head -3
+          sha256sum "$apk"
+          cat build/android/BuilderProvenance.json
+
+      - name: Keep the build logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: BlueWake-Android-logs
+          path: build/android/logs
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BlueWake-Android-APK
+          path: |
+            build/android/BlueWake-app-shell.apk
+            build/android/BuilderProvenance.json
+          retention-days: 7
+          if-no-files-found: error
+
+  # The APK is put on an emulator and has to install, start and draw its first-run
+  # screen there: an artifact that never launches has not been shown to work at all.
+  # The app is arm64 only, so the image is a google_apis x86_64 one, whose
+  # libndk_translation native bridge runs arm64 code; the first-run screen is Java,
+  # so nothing from libmain.so or the game is needed to reach it.
+  emulator-smoke-test:
+    needs: build-apk
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Free up disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc
+          df -h
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download the APK the build job made
+        uses: actions/download-artifact@v4
+        with:
+          name: BlueWake-Android-APK
+          path: build/android
+
+      # The emulator runs on KVM, which the runner only lets the kvm group at, so
+      # the device is opened up for the emulator the action starts (the rule
+      # reactivecircus/android-emulator-runner documents).
+      - name: Let the emulator use KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Install the APK and open its first-run screen
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+          script: bash scripts/android/emulator_smoke_test.sh build/android/BlueWake-app-shell.apk build/android/smoke-test
+
+      - name: Keep the smoke test's record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: BlueWake-Android-smoke-test
+          path: build/android/smoke-test
+          if-no-files-found: ignore
+          retention-days: 7

@@ -451,13 +451,13 @@ JNIEXPORT jstring SHELL(nativeDiscPrepare)(JNIEnv* env, jclass, jstring iso, jst
     const char* iso_path = utf(env, iso);
     const char* dir_path = utf(env, game_dir);
     const char* reason = nullptr;
+    char err[512] = {0};
     if (iso_path == nullptr || dir_path == nullptr) {
         reason = "The disc image could not be read.";
     } else {
-        char err[512] = {0};
         if (bluewake_disc_check(iso_path, err, sizeof err) != 0) {
             reason = err;
-        } else if (bluewake_disc_prepare(iso_path, dir_path, nullptr, nullptr, err, sizeof err) != 0) {
+        } else if (bluewake_disc_prepare(iso_path, dir_path, nullptr, nullptr, nullptr, nullptr, err, sizeof err) != 0) {
             reason = err;
         }
     }
