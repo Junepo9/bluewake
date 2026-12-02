@@ -1,0 +1,80 @@
+name: Build BlueWake Android APK
+
+# The app's APK, built with no disc and no game module: scripts/android/build_shell.py
+# packages the same app the player build makes (libmain.so, its Java and Aurora's
+# pipeline cache) and nothing that comes from a disc. The game module is translated
+# from the player's own disc on their own machine and stays with them, so no disc
+# image, no secret and no artifact holding game code belongs in CI (AGENTS.md,
+# "Personal builds stay personal").
+#
+# This APK is the app's shell: it installs, and it plays nothing until a game module
+# is built from a disc (docs/ANDROID.md).
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Free up disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc
+          df -h
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # The runner image carries the Android SDK; the NDK, the newest build-tools
+      # and a platform are installed here (the builder takes the newest of each).
+      - name: Install the NDK, build-tools and a platform
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends clang ninja-build cmake
+          yes | sdkmanager --licenses > /dev/null
+          packages=$(sdkmanager --list 2>/dev/null)
+          ndk=$(printf '%s\n' "$packages" | sed -n 's/^  \(ndk;[0-9][0-9.]*\).*/\1/p' | sort -V | tail -1)
+          build_tools=$(printf '%s\n' "$packages" | sed -n 's/^  \(build-tools;[0-9][0-9.]*\).*/\1/p' | sort -V | tail -1)
+          platform=$(printf '%s\n' "$packages" | sed -n 's/^  \(platforms;android-[0-9][0-9]*\).*/\1/p' | sort -V | tail -1)
+          echo "installing $ndk $build_tools $platform"
+          sdkmanager --install "$ndk" "$build_tools" "$platform" > /dev/null
+
+      - name: Build the APK
+        run: |
+          set -euo pipefail
+          python3 scripts/android/build_shell.py --out build/android --jobs "$(nproc)"
+
+      - name: Check the APK holds the app and no game module
+        run: |
+          set -euo pipefail
+          apk=build/android/BlueWake-app-shell.apk
+          test -s "$apk"
+          unzip -l "$apk" | grep -q 'lib/arm64-v8a/libmain.so'
+          if unzip -l "$apk" | grep -q 'libgGZLE01_recomp'; then
+            echo "the APK holds a game module: it must not be shared"; exit 1
+          fi
+          "$ANDROID_HOME"/build-tools/*/aapt2 dump badging "$apk" | head -3
+          sha256sum "$apk"
+          cat build/android/BuilderProvenance.json
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BlueWake-Android-APK
+          path: |
+            build/android/BlueWake-app-shell.apk
+            build/android/BuilderProvenance.json
+          retention-days: 7
+          if-no-files-found: error
