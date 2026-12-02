@@ -8,7 +8,10 @@ name: Build BlueWake Android APK
 # "Personal builds stay personal").
 #
 # This APK is the app's shell: it installs, and it plays nothing until a game module
-# is built from a disc (docs/ANDROID.md).
+# is built from a disc (docs/ANDROID.md). The second job is what shows it installs:
+# the APK is put on an emulator and its first-run screen has to come up there
+# (scripts/android/emulator_smoke_test.sh), so the artifact is a package a phone can
+# take, not just a zip that was built.
 
 on:
   push:
@@ -105,3 +108,56 @@ jobs:
             build/android/BuilderProvenance.json
           retention-days: 7
           if-no-files-found: error
+
+  # The APK is put on an emulator and has to install, start and draw its first-run
+  # screen there: an artifact that never launches has not been shown to work at all.
+  # The app is arm64 only, so the image is a google_apis x86_64 one, whose
+  # libndk_translation native bridge runs arm64 code; the first-run screen is Java,
+  # so nothing from libmain.so or the game is needed to reach it.
+  emulator-smoke-test:
+    needs: build-apk
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Free up disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc
+          df -h
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download the APK the build job made
+        uses: actions/download-artifact@v4
+        with:
+          name: BlueWake-Android-APK
+          path: build/android
+
+      # The emulator runs on KVM, which the runner only lets the kvm group at, so
+      # the device is opened up for the emulator the action starts (the rule
+      # reactivecircus/android-emulator-runner documents).
+      - name: Let the emulator use KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Install the APK and open its first-run screen
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+          script: bash scripts/android/emulator_smoke_test.sh build/android/BlueWake-app-shell.apk build/android/smoke-test
+
+      - name: Keep the smoke test's record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: BlueWake-Android-smoke-test
+          path: build/android/smoke-test
+          if-no-files-found: ignore
+          retention-days: 7
