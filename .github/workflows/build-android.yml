@@ -36,9 +36,10 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      # The runner image carries the Android SDK, but its command-line tools are
-      # not on PATH: call that sdkmanager by path, and take the SDK root from where
-      # it lives. It gets the newest NDK, build-tools and platform it lists.
+      # The runner image carries the Android SDK, but its command-line tools are not
+      # on PATH: call that sdkmanager by path, and take the SDK root from where it
+      # lives. It lists packages that cannot be installed (a preview platform), so
+      # the newest of each that installs is the one used.
       - name: Install clang, ninja, cmake, the NDK, build-tools and a platform
         run: |
           set -euo pipefail
@@ -52,14 +53,22 @@ jobs:
           echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
           yes | "$sdkmanager" --sdk_root="$sdk" --licenses > /dev/null 2>&1 || true
           "$sdkmanager" --sdk_root="$sdk" --list > /tmp/sdk-list.txt 2>&1 || true
-          ndk=$(grep -o 'ndk;[0-9][0-9.]*' /tmp/sdk-list.txt | sort -u | sort -V | tail -1)
-          build_tools=$(grep -o 'build-tools;[0-9][0-9.]*' /tmp/sdk-list.txt | sort -u | sort -V | tail -1)
-          platform=$(grep -o 'platforms;android-[0-9][0-9]*' /tmp/sdk-list.txt | sort -u | sort -V | tail -1)
-          echo "ndk=${ndk:-none} build-tools=${build_tools:-none} platform=${platform:-none}"
-          : "${ndk:?sdkmanager listed no NDK}"
-          : "${build_tools:?sdkmanager listed no build-tools}"
-          : "${platform:?sdkmanager listed no platform}"
-          "$sdkmanager" --sdk_root="$sdk" --install "$ndk" "$build_tools" "$platform" > /tmp/sdk-install.txt 2>&1 || { tail -40 /tmp/sdk-install.txt; exit 1; }
+          # Try the newest first: the list also offers packages that 404.
+          install_newest() {
+            local candidates package
+            candidates=$(grep -o "$1" /tmp/sdk-list.txt | sort -u | sort -rV)
+            for package in $candidates; do
+              if "$sdkmanager" --sdk_root="$sdk" --install "$package" >> /tmp/sdk-install.txt 2>&1; then
+                echo "$package"
+                return 0
+              fi
+            done
+            return 1
+          }
+          ndk=$(install_newest 'ndk;[0-9][0-9.]*') || { echo "no NDK would install"; tail -20 /tmp/sdk-install.txt; exit 1; }
+          build_tools=$(install_newest 'build-tools;[0-9][0-9.]*') || { echo "no build-tools would install"; tail -20 /tmp/sdk-install.txt; exit 1; }
+          platform=$(install_newest 'platforms;android-[0-9][0-9]*') || { echo "no platform would install"; tail -20 /tmp/sdk-install.txt; exit 1; }
+          echo "installed $ndk $build_tools $platform"
           ls "$sdk/ndk"
 
       - name: Build the APK
