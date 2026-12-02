@@ -36,10 +36,11 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      # The runner image carries the Android SDK, but its command-line tools are not
-      # on PATH: call that sdkmanager by path, and take the SDK root from where it
-      # lives. It lists packages that cannot be installed (a preview platform), so
-      # the newest of each that installs is the one used.
+      # The runner image's Android SDK carries a preview platform and newer tools than
+      # this build is pinned to, so the NDK, build-tools and platform are installed
+      # into a clean SDK root: the versions scripts/android/Dockerfile pins (NDK r29,
+      # build-tools 36.0.0, android-36), which are the ones the Android port is built
+      # with. The runner's own command-line tools are not on PATH, so call them by path.
       - name: Install clang, ninja, cmake, the NDK, build-tools and a platform
         run: |
           set -euo pipefail
@@ -47,29 +48,26 @@ jobs:
           sudo apt-get install -y -qq --no-install-recommends clang ninja-build cmake
           sdkmanager=$(ls /usr/local/lib/android/sdk/cmdline-tools/*/bin/sdkmanager 2>/dev/null | sort -V | tail -1)
           test -n "$sdkmanager"
-          sdk=$(cd "$(dirname "$sdkmanager")/../../.." && pwd)
-          echo "sdkmanager: $sdkmanager"
-          echo "Android SDK: $sdk"
+          sdk="$HOME/android-sdk"
+          mkdir -p "$sdk"
           echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "sdkmanager: $sdkmanager; Android SDK: $sdk"
           yes | "$sdkmanager" --sdk_root="$sdk" --licenses > /dev/null 2>&1 || true
-          "$sdkmanager" --sdk_root="$sdk" --list > /tmp/sdk-list.txt 2>&1 || true
-          # Try the newest first: the list also offers packages that 404.
-          install_newest() {
-            local candidates package
-            candidates=$(grep -o "$1" /tmp/sdk-list.txt | sort -u | sort -rV)
-            for package in $candidates; do
-              if "$sdkmanager" --sdk_root="$sdk" --install "$package" >> /tmp/sdk-install.txt 2>&1; then
+          install_any() {
+            local package
+            for package in "$@"; do
+              if "$sdkmanager" --sdk_root="$sdk" --install "$package" > /tmp/sdk-install.txt 2>&1; then
                 echo "$package"
                 return 0
               fi
             done
             return 1
           }
-          ndk=$(install_newest 'ndk;[0-9][0-9.]*') || { echo "no NDK would install"; tail -20 /tmp/sdk-install.txt; exit 1; }
-          build_tools=$(install_newest 'build-tools;[0-9][0-9.]*') || { echo "no build-tools would install"; tail -20 /tmp/sdk-install.txt; exit 1; }
-          platform=$(install_newest 'platforms;android-[0-9][0-9]*') || { echo "no platform would install"; tail -20 /tmp/sdk-install.txt; exit 1; }
+          ndk=$(install_any "ndk;29.0.14206865" "ndk;27.3.13750724") || { echo "no NDK would install"; tail -20 /tmp/sdk-install.txt; exit 1; }
+          build_tools=$(install_any "build-tools;36.0.0" "build-tools;35.0.0") || { echo "no build-tools would install"; tail -20 /tmp/sdk-install.txt; exit 1; }
+          platform=$(install_any "platforms;android-36" "platforms;android-35") || { echo "no platform would install"; tail -20 /tmp/sdk-install.txt; exit 1; }
           echo "installed $ndk $build_tools $platform"
-          ls "$sdk/ndk"
+          ls "$sdk/ndk" "$sdk/build-tools" "$sdk/platforms"
 
       - name: Build the APK
         run: |
@@ -88,6 +86,15 @@ jobs:
           "$ANDROID_HOME"/build-tools/*/aapt2 dump badging "$apk" | head -3
           sha256sum "$apk"
           cat build/android/BuilderProvenance.json
+
+      - name: Keep the build logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: BlueWake-Android-logs
+          path: build/android/logs
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
