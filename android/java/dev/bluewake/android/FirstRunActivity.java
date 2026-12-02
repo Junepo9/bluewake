@@ -23,6 +23,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.Locale;
+import java.util.zip.ZipFile;
 
 /**
  * The launcher activity: runs before SDL and the game, so a missing game
@@ -73,6 +74,14 @@ public final class FirstRunActivity extends Activity {
             // as well: the game reads the disc directly, so an image that ends
             // early kills it before the menu (disc_import.c).
             problem = discProblem();
+            if (problem == null && !gameModulePresent()) {
+                // The game files are ready but the translated game module (the
+                // APK's libgGZLE01_recomp.so) is not: this is the app-only build
+                // (scripts/android/build_shell.py). Starting the game would only
+                // show a native "status 1" after a black screen, so say plainly
+                // what this build can do instead.
+                problem = appOnlyMessage();
+            }
             if (problem == null) {
                 forward();
                 return;
@@ -270,9 +279,20 @@ public final class FirstRunActivity extends Activity {
             } catch (IOException e) {
                 error = e.getMessage() != null ? e.getMessage() : "The disc image could not be copied.";
                 Shell.log("[first-run] " + error);
+                logThrowable(e);
             } catch (UnsatisfiedLinkError e) {
                 error = "The native library could not be loaded.";
                 Shell.log("[first-run] " + error);
+                logThrowable(e);
+            } catch (Throwable e) {
+                // Anything else (a null pointer, an out-of-memory, a runtime
+                // exception from a content provider) used to kill this thread
+                // silently and leave the screen on "Copying the disc image…".
+                // Report it instead of disappearing.
+                error = e.getClass().getSimpleName() + ": "
+                        + (e.getMessage() != null ? e.getMessage() : "");
+                Shell.log("[first-run] " + error);
+                logThrowable(e);
             } finally {
                 // A copy that never finished leaves nothing for the game to read.
                 if (part.isFile())
@@ -280,9 +300,15 @@ public final class FirstRunActivity extends Activity {
             }
             final String result = error;
             runOnUiThread(() -> {
-                if (result == null) {
+                if (result == null && gameModulePresent()) {
                     setStatus("Done.");
                     forward();
+                } else if (result == null) {
+                    // The disc was imported, but there is no game module to run:
+                    // this APK is the app alone (scripts/android/build_shell.py).
+                    setStatus("The disc was imported. " + appOnlyMessage());
+                    if (choose != null)
+                        choose.setEnabled(true);
                 } else {
                     setStatus(result);
                     if (choose != null)
@@ -358,6 +384,27 @@ public final class FirstRunActivity extends Activity {
         return target.delete() && part.renameTo(target);
     }
 
+    /**
+     * The translated game module (android_entry.c loads libgGZLE01_recomp.so
+     * from the APK's native library folder). A playable APK carries it; the
+     * app-only APK (scripts/android/build_shell.py) does not, and plays nothing.
+     * Read from the APK's zip index: the libraries are mapped in place
+     * (extractNativeLibs is off), so they are not files on disk. When the APK
+     * cannot be read the game is left to try rather than blocked.
+     */
+    private boolean gameModulePresent() {
+        try (ZipFile apk = new ZipFile(getApplicationInfo().sourceDir)) {
+            return apk.getEntry("lib/arm64-v8a/libgGZLE01_recomp.so") != null;
+        } catch (Exception e) {
+            return true;
+        }
+    }
+
+    private static String appOnlyMessage() {
+        return "This build is the app alone: it has no game module, so it cannot play. "
+                + "Build a playable APK from your own disc (scripts/android/build.py).";
+    }
+
     private static long copy(InputStream in, OutputStream out) throws IOException {
         byte[] buffer = new byte[65536];
         long total = 0;
@@ -366,6 +413,24 @@ public final class FirstRunActivity extends Activity {
             total += n;
         }
         return total;
+    }
+
+    /** Writes a throwable's class, message and stack trace to the session log. */
+    private static void logThrowable(Throwable t) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(t.toString());
+        for (StackTraceElement e : t.getStackTrace())
+            sb.append("\n    at ").append(e);
+        Throwable cause = t.getCause();
+        if (cause != null) {
+            sb.append("\nCaused by: ").append(cause.toString());
+            for (StackTraceElement e : cause.getStackTrace())
+                sb.append("\n    at ").append(e);
+        }
+        try {
+            Shell.log("[first-run] " + sb.toString());
+        } catch (Throwable ignored) {
+        }
     }
 
     /**

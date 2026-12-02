@@ -202,6 +202,20 @@ Training needs the phone, which the container does not see: train on the host (`
 the profile to a container build with `--profile`. On Windows use the toolchain steps above; on Apple silicon the
 image runs under emulation, so a build takes much longer.
 
+## The app alone, without a disc (CI)
+
+`scripts/android/build_shell.py` builds the app and packages it on its own, with no disc and no game module:
+
+```bash
+python3 scripts/android/build_shell.py --out build/android
+```
+
+It runs the builder's tool, dependency, app and package steps (`libmain.so`: the host, GXRuntime, Aurora with
+Dawn, SDL3 and the DSP) and writes `build/android/BlueWake-app-shell.apk` with its `BuilderProvenance.json`
+(`containsTranslatedGameCode: false`). The app is the same one the player build makes and it plays nothing:
+the game module is translated from a disc, and the shell APK has none. Nothing from a disc is read, so this is
+what `.github/workflows/build-android-shell.yml` builds, and that APK is safe to upload and share.
+
 ## Install
 
 ```bash

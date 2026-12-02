@@ -61,8 +61,8 @@ final class Shell {
     static void log(String line) {
         try {
             nativeLog(line);
-        } catch (UnsatisfiedLinkError ignored) {
-            // Before libmain.so is loaded.
+        } catch (Throwable ignored) {
+            // Before libmain.so is loaded, or the native log could not be written.
         }
     }
 }

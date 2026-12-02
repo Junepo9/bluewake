@@ -34,6 +34,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -65,6 +66,15 @@ static int g_log_started;   // a session log has been opened (the first run, or 
 static int g_log_pumping;   // the pump thread runs and stdout/stderr go to it
 static int g_log_pump_done; // set by the pump at the pipe's end
 static char g_log_marker[1400]; // logs/session-in-progress: the log a crash leaves, and the next start shares
+
+// A write to a closed pipe (the session log's, or stdout/stderr once the pump
+// has stopped) must never kill the app. It is ignored for the whole process as
+// soon as libmain.so loads: the first-run screen starts the session log from
+// Java, before SDL_main, so setting it in main() would be too late for the disc
+// import, which is exactly when the log is written the most.
+__attribute__((constructor)) static void bw_ignore_sigpipe(void) {
+    signal(SIGPIPE, SIG_IGN);
+}
 
 static int file_exists(const char* path) {
     struct stat st;
@@ -177,6 +187,7 @@ static void start_session_log(void) {
         fclose(marker);
     }
     int fds[2];
+    signal(SIGPIPE, SIG_IGN);
     if (pipe(fds) != 0)
         return;
     // The pump first: stdout and stderr go to the pipe only once something
@@ -192,7 +203,10 @@ static void start_session_log(void) {
     setvbuf(stderr, NULL, _IOLBF, 0);
     dup2(fds[1], STDOUT_FILENO);
     dup2(fds[1], STDERR_FILENO);
-    close(fds[1]);
+    // pipe() can hand back 1 or 2 when the app was started with those closed;
+    // closing the write end then would leave stdout (or stderr) dangling.
+    if (fds[1] != STDOUT_FILENO && fds[1] != STDERR_FILENO)
+        close(fds[1]);
     g_log_pumping = 1;
     fprintf(stderr, "[android] session log %s\n", path);
 }
