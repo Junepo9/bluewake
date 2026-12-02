@@ -429,7 +429,8 @@ JNIEXPORT jbyteArray SHELL(nativeCardImport)(JNIEnv* env, jclass, jbyteArray car
 // First-run disc import: extract main.dol and rels/ from the player's own
 // GZLE01 ISO into the game dir, as the iOS first-run screen does on the device
 // (apple/ios/src/disc_import.c). Returns null on success, or a sentence for
-// the user. Progress reports as {fraction 0..1000, stage} through progress.
+// the user. The import's progress and its cancel hook are the Java screen's to
+// pass; this one asks for neither.
 // Whether the image the first run copied is whole, not merely present
 // (disc_import.c): null when it is, else the reason to show the player.
 JNIEXPORT jstring SHELL(nativeDiscCheck)(JNIEnv* env, jclass, jstring iso) {
@@ -457,7 +458,8 @@ JNIEXPORT jstring SHELL(nativeDiscPrepare)(JNIEnv* env, jclass, jstring iso, jst
         char err[512] = {0};
         if (bluewake_disc_check(iso_path, err, sizeof err) != 0) {
             reason = err;
-        } else if (bluewake_disc_prepare(iso_path, dir_path, nullptr, nullptr, err, sizeof err) != 0) {
+        } else if (bluewake_disc_prepare(iso_path, dir_path, nullptr, nullptr, nullptr, nullptr, err,
+                                         sizeof err) != 0) {
             reason = err;
         }
     }
