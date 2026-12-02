@@ -36,25 +36,28 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      # The runner image carries an Android SDK, but not its command-line tools on
-      # PATH: this action installs them and sets ANDROID_HOME for the builder.
-      - uses: android-actions/setup-android@v3
-
+      # The runner image carries the Android SDK, but its command-line tools are
+      # not on PATH: call that sdkmanager directly, take the newest NDK, build-tools
+      # and platform it lists, and hand ANDROID_HOME to the builder.
       - name: Install clang, ninja, cmake, the NDK, build-tools and a platform
         run: |
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends clang ninja-build cmake
-          yes | sdkmanager --licenses > /dev/null || true
-          packages=$(sdkmanager --list 2>/dev/null)
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          sdkmanager=$(ls "$sdk"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)
+          echo "sdk: $sdk"
+          echo "sdkmanager: $sdkmanager"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          yes | "$sdkmanager" --licenses > /dev/null || true
+          packages=$("$sdkmanager" --list 2>/dev/null)
           ndk=$(printf '%s\n' "$packages" | sed -n 's/^ *\(ndk;[0-9][0-9.]*\).*/\1/p' | sort -V | tail -1)
           build_tools=$(printf '%s\n' "$packages" | sed -n 's/^ *\(build-tools;[0-9][0-9.]*\).*/\1/p' | sort -V | tail -1)
           platform=$(printf '%s\n' "$packages" | sed -n 's/^ *\(platforms;android-[0-9][0-9]*\).*/\1/p' | sort -V | tail -1)
           echo "installing ${ndk:-no NDK} ${build_tools:-no build-tools} ${platform:-no platform}"
           test -n "$ndk" && test -n "$build_tools" && test -n "$platform"
-          sdkmanager --install "$ndk" "$build_tools" "$platform" > /dev/null
-          echo "ANDROID_HOME=$ANDROID_HOME"
-          ls "$ANDROID_HOME/ndk"
+          "$sdkmanager" --install "$ndk" "$build_tools" "$platform" > /dev/null
+          ls "$sdk/ndk"
 
       - name: Build the APK
         run: |
