@@ -16,11 +16,6 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Enable draw fusion on Android
-        run: |
-          sed -i 's/#if defined(__APPLE__) || defined(__ANDROID__)/#if defined(__APPLE__)/' runtime/host/src/main.c
-          grep -n 'defined(__APPLE__)' runtime/host/src/main.c
-
       - name: Download Wind Waker ISO from private release
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
