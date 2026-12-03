@@ -261,7 +261,7 @@ static void resolve_dirs(void) {
     else if (external != NULL && external[0] != '\0')
         snprintf(g_data_dir, sizeof g_data_dir, "%s", external);
     else if (internal != NULL)
-        snprintf(g_data_dir, sizeof g_data_dir, "%s", internal);
+        snprintf(g_data_dir, sizeof g_internal_dir, "%s", internal);
     snprintf(g_internal_dir, sizeof g_internal_dir, "%s", internal != NULL ? internal : g_data_dir);
     mkdir(g_data_dir, 0755);
     snprintf(g_game_dir, sizeof g_game_dir, "%s/game", g_data_dir);
@@ -339,13 +339,12 @@ int main(int argc, char** argv) {
     bw_default("BLUEWAKE_CLOCK", "now");
     bw_default("BLUEWAKE_NATIVE_MATH", "1");
     // Draw fusion (RecompCore patch 0166) halves the draws in 3D scenes. It is
-    // on by default on Windows and Linux; on Android it was off on the theory
-    // that the game thread, not the GX worker, is the limit (#93). On a phone
-    // the GX worker still contends for cores, so 3D scenes (draw-heavy) stay
-    // choppy while 2D cutscenes (draw-light) run at 60 fps. Turn it on by
-    // default; a developer's launch.env (DOL_GX_FUSE=0) still wins, since
-    // bw_default only sets an unset variable.
-    bw_default("DOL_GX_FUSE", "1");
+    // on by default on Windows and Linux. On Android it stays off: on this
+    // device (Mali-G51, no DualSourceBlending) turning it on crashes after the
+    // Nintendo intro, and even where it runs it cuts draws but not the game
+    // thread's work (#93), so 3D stays choppy either way. A developer can still
+    // enable it with DOL_GX_FUSE=1 in launch.env; bw_default leaves an unset
+    // variable to the host's own default (off on Android).
     // Present without waiting on the display. A phone compositor holds the buffer the way
     // Wayland does, and a FIFO present waits on the game thread: a frame that misses the
     // vsync it aimed for (33.3 ms at 60 Hz) waits for the next-but-one, 50 ms, which reads
