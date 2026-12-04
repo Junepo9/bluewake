@@ -346,7 +346,7 @@ int main(int argc, char** argv) {
     // A phone's screen is never 4:3: keep the game's shape, as on iOS (Display
     // > Aspect Ratio and Render Resolution in the ⋯ menu set both).
     bw_default("DOL_AURORA_ASPECT_FIT", "1");
-    bw_default("DOL_AURORA_RENDER_SCALE", "3");
+    bw_default("DOL_AURORA_RENDER_SCALE", "1");
     // Touches arrive as mouse events too: the mouse camera would take every
     // tap as a click on the game (A) and a camera grab.
     bw_default("BLUEWAKE_MOUSE_CAMERA", "0");
