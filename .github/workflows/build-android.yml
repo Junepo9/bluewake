@@ -24,6 +24,7 @@ jobs:
 
       - name: Build Android APK in CI container
         run: |
+          git apply patches/bluewake-build-apply-local.patch
           python3 scripts/android/build.py GZLE01.iso --ci-container --cpu cortex-a73
 
       - name: Upload APK artifact
