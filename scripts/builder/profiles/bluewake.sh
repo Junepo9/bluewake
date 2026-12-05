@@ -99,24 +99,11 @@ profile_dependencies() {
         run dolrecomp-fetch git -C "$recompcore" submodule update --init --depth 1 -- DolRecomp
     fi
     [ "$(git -C "$recompcore/DolRecomp" rev-parse HEAD)" = "$DOLRECOMP_SHA" ] || die "ref/recompcore/DolRecomp is not at $DOLRECOMP_SHA"
-    # The pinned RecompCore asks for WebGPU dual-source blending on a draw that
-    # writes destination alpha. A GPU without that feature (Mali-G51) rejects
-    # the shader and the app dies there, so the pinned source takes this one
-    # patch, applied here so every build from this profile carries it. It is a
-    # no-op where the feature exists.
-    local gate=$root/patches/recompcore/bluewake-dual-source-blending-gate.patch
-    if git -C "$recompcore" apply --check "$gate" 2>/dev/null; then
-        run recompcore-gate git -C "$recompcore" apply "$gate"
-    fi
-    git -C "$recompcore" apply --reverse --check "$gate" 2>/dev/null ||
-        die "ref/recompcore does not carry $gate on top of the pinned source"
-    if [ -n "$(git -C "$recompcore" status --porcelain --untracked-files=no |
-                   grep -v -e 'GXRuntime/graphics/aurora/lib/gfx/gxcore_draw.cpp' \
-                           -e 'GXRuntime/graphics/aurora/lib/gfx/pipeline_cache.cpp')" ] ||
+    if [ -n "$(git -C "$recompcore" status --porcelain --untracked-files=no)" ] ||
        [ -n "$(git -C "$recompcore/DolRecomp" status --porcelain --untracked-files=no)" ]; then
-        die "ref/recompcore has local changes beyond $gate; the build must use the pinned source exactly"
+        die "ref/recompcore has local changes; the build must use the pinned source exactly"
     fi
-    echo "RecompCore $RECOMPCORE_SHA with the dual-source blending gate, DolRecomp $DOLRECOMP_SHA"
+    echo "RecompCore $RECOMPCORE_SHA, DolRecomp $DOLRECOMP_SHA"
 
     deps=$root/build/deps
     mkdir -p "$deps"

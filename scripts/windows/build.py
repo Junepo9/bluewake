@@ -523,6 +523,22 @@ int main(void) {
         if self.git("status", "--porcelain", "--untracked-files=no", cwd=rc) or \
                 self.git("status", "--porcelain", "--untracked-files=no", cwd=sub):
             die(f"{rc} has local changes; the build must use the pinned source exactly")
+        # BlueWake-local RecompCore fixes applied on top of the pinned source.
+        # These live in the bluewake repo (patches/recompcore/bluewake-*.patch)
+        # so the build can carry fixes without pushing to RecompCore. Each patch
+        # is applied only if it is not already present (idempotent re-runs).
+        patch_dir = ROOT / "patches" / "recompcore"
+        for patch_path in sorted(patch_dir.glob("bluewake-*.patch")):
+            check = subprocess.run(["git", "-C", str(rc), "apply", "--check", str(patch_path)],
+                                   capture_output=True)
+            if check.returncode == 0:
+                subprocess.check_call(["git", "-C", str(rc), "apply", str(patch_path)])
+                print(f"applied {patch_path.name}")
+            else:
+                reverse = subprocess.run(["git", "-C", str(rc), "apply", "--check", "--reverse",
+                                          str(patch_path)], capture_output=True)
+                if reverse.returncode != 0:
+                    die(f"could not apply {patch_path.name}: {check.stderr.decode(errors='replace')}")
         print(f"RecompCore {sha}, DolRecomp {dolrecomp_sha}")
 
     # --- 3 disc ----------------------------------------------------------
