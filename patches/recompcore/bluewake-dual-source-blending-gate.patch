@@ -1,0 +1,54 @@
+diff --git a/GXRuntime/graphics/aurora/lib/gfx/gxcore_draw.cpp b/GXRuntime/graphics/aurora/lib/gfx/gxcore_draw.cpp
+index c4376bf..f2cf699 100644
+--- a/GXRuntime/graphics/aurora/lib/gfx/gxcore_draw.cpp
++++ b/GXRuntime/graphics/aurora/lib/gfx/gxcore_draw.cpp
+@@ -835,17 +835,22 @@ bool needs_early_depth_emulation(const gxc::PipelineKey& key) {
+ }
+ 
+ wgpu::RenderPipeline create_pipeline(const PipelineConfig& config) {
+-  const gxc::PipelineKey& key = config.key;
++  // Destination alpha needs the `dual_source_blending` WGSL extension and
++  // Src1* blend factors, which not every device (Mali-G51 et al.) supports.
++  // Gate it once on the capability so the WGSL, ubershader flag and blend
++  // factors below all follow key.shader.use_dst_alpha on a single path, and
++  // CreateShaderModule never sees `enable dual_source_blending;`.
++  gxc::PipelineKey key = config.key;
++  if (!webgpu::g_dualSourceBlendingSupported)
++    key.shader.use_dst_alpha = 0;
+   // depthOnly 2: the ubershader for this fixed-function state (the key's
+   // shader is empty but for destination alpha), drawing any shader key.
+   const bool uber = config.depthOnly == 2u;
+   const bool depthOnly = config.depthOnly == 1u;
+-  CHECK(key.shader.use_dst_alpha == 0 ||
+-            webgpu::g_dualSourceBlendingSupported,
+-        "GX destination alpha requires WebGPU dual-source blending");
+   if (!uber && !depthOnly)
+     log_toon_pipeline(key);
+-  std::string wgsl = uber ? gxc::generate_uber_wgsl(key.shader.use_dst_alpha != 0) : gxc::generate_wgsl(key.shader);
++  std::string wgsl = uber ? gxc::generate_uber_wgsl(key.shader.use_dst_alpha != 0)
++                           : gxc::generate_wgsl(key.shader);
+   if (depthOnly) {
+     wgsl += "\n@fragment\nfn fs_depth_only() -> @location(0) vec4f {\n"
+             "    return vec4f(0.0);\n}\n";
+diff --git a/GXRuntime/graphics/aurora/lib/gfx/pipeline_cache.cpp b/GXRuntime/graphics/aurora/lib/gfx/pipeline_cache.cpp
+index 4686ffd..b5bd13a 100644
+--- a/GXRuntime/graphics/aurora/lib/gfx/pipeline_cache.cpp
++++ b/GXRuntime/graphics/aurora/lib/gfx/pipeline_cache.cpp
+@@ -524,7 +524,7 @@ static int8_t ubershader_of(const PipelineConfig&) {
+ static int8_t ubershader_of(const gxcore::PipelineConfig& config) {
+   if (config.depthOnly != 2u)
+     return -1;
+-  return config.key.shader.use_dst_alpha != 0 ? 1 : 0;
++  return webgpu::g_dualSourceBlendingSupported && config.key.shader.use_dst_alpha != 0 ? 1 : 0;
+ }
+ #endif
+ 
+@@ -717,7 +717,7 @@ static void queue_ubershader_state(const gxcore::PipelineConfig& config) {
+     return;
+   gxcore::PipelineConfig uber = config;
+   uber.key.shader = {};
+-  uber.key.shader.use_dst_alpha = config.key.shader.use_dst_alpha;
++  uber.key.shader.use_dst_alpha = webgpu::g_dualSourceBlendingSupported ? config.key.shader.use_dst_alpha : 0;
+   uber.depthOnly = 2u;
+   if (!g_uberStates.insert(xxh3_hash(uber)).second)
+     return;
