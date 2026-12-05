@@ -38,7 +38,14 @@ jobs:
           assert text.count(line) == 1, "the apply line is not in the workflow"
           workflow.write_text(text.replace(line, ""))
           PY
-          git checkout 4dda509e -- scripts/builder/profiles/bluewake.sh
+          git fetch --depth=1 origin 4dda509e2524e5fc8dd25c737169d2e8693950b8
+          git checkout FETCH_HEAD -- scripts/builder/profiles/bluewake.sh
+          python3 - <<'PY'
+          import subprocess
+
+          blob = subprocess.check_output(["git", "hash-object", "scripts/builder/profiles/bluewake.sh"], text=True).strip()
+          assert blob == "ce70bb0fc384395428c42eb8551cadbd6b8d2772", f"unexpected profile blob {blob}"
+          PY
           git rm -q patches/bluewake-build-apply-local.patch .github/tmp-recompcore-hook.txt .github/workflows/commit-build-py-hook.yml
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
