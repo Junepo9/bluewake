@@ -14,7 +14,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: tune/a73-scale1
-      - name: Move the hook into build.py and drop the duplicates
+      - name: Move the hook into build.py and drop the duplicate
         run: |
           python3 - <<'PY'
           from pathlib import Path
@@ -29,15 +29,6 @@ jobs:
           blob = subprocess.check_output(["git", "hash-object", str(build)], text=True).strip()
           assert blob == "64a07e0d107bb2934c73a22a7eb0d5b90e5ef2c8", f"unexpected build.py blob {blob}"
           PY
-          python3 - <<'PY'
-          from pathlib import Path
-
-          workflow = Path(".github/workflows/build-android.yml")
-          line = "          git apply patches/bluewake-build-apply-local.patch\n"
-          text = workflow.read_text()
-          assert text.count(line) == 1, "the apply line is not in the workflow"
-          workflow.write_text(text.replace(line, ""))
-          PY
           git fetch --depth=1 origin 4dda509e2524e5fc8dd25c737169d2e8693950b8
           git checkout FETCH_HEAD -- scripts/builder/profiles/bluewake.sh
           python3 - <<'PY'
@@ -46,10 +37,9 @@ jobs:
           blob = subprocess.check_output(["git", "hash-object", "scripts/builder/profiles/bluewake.sh"], text=True).strip()
           assert blob == "ce70bb0fc384395428c42eb8551cadbd6b8d2772", f"unexpected profile blob {blob}"
           PY
-          git rm -q patches/bluewake-build-apply-local.patch .github/tmp-recompcore-hook.txt .github/workflows/commit-build-py-hook.yml
+          git rm -q patches/bluewake-build-apply-local.patch .github/tmp-recompcore-hook.txt
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -qam "Build: apply the BlueWake RecompCore patches from build.py"
           git show --stat --oneline HEAD
-          git push origin HEAD:tune/a73-scale1 ||
-            git push "https://x-access-token:${{ secrets.GH_PAT }}@github.com/${{ github.repository }}" HEAD:tune/a73-scale1
+          git push origin HEAD:tune/a73-scale1
