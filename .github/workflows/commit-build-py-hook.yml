@@ -1,0 +1,46 @@
+name: Commit the RecompCore patch hook
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  commit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: tune/a73-scale1
+      - name: Move the hook into build.py and drop the duplicates
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import subprocess
+
+          build = Path("scripts/windows/build.py")
+          hook = Path(".github/tmp-recompcore-hook.txt").read_text()
+          anchor = '        print(f"RecompCore {sha}, DolRecomp {dolrecomp_sha}")\n'
+          text = build.read_text()
+          assert text.count(anchor) == 1, "anchor is not unique"
+          build.write_text(text.replace(anchor, hook + anchor))
+          blob = subprocess.check_output(["git", "hash-object", str(build)], text=True).strip()
+          assert blob == "64a07e0d107bb2934c73a22a7eb0d5b90e5ef2c8", f"unexpected build.py blob {blob}"
+          PY
+          python3 - <<'PY'
+          from pathlib import Path
+
+          workflow = Path(".github/workflows/build-android.yml")
+          line = "          git apply patches/bluewake-build-apply-local.patch\n"
+          text = workflow.read_text()
+          assert text.count(line) == 1, "the apply line is not in the workflow"
+          workflow.write_text(text.replace(line, ""))
+          PY
+          git checkout 4dda509e -- scripts/builder/profiles/bluewake.sh
+          git rm -q patches/bluewake-build-apply-local.patch .github/tmp-recompcore-hook.txt .github/workflows/commit-build-py-hook.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -qam "Build: apply the BlueWake RecompCore patches from build.py"
+          git show --stat --oneline HEAD
+          git push origin HEAD:tune/a73-scale1
