@@ -1,7 +1,8 @@
 name: Commit the RecompCore patch hook
 
 on:
-  workflow_dispatch:
+  push:
+    branches: [tune/a73-scale1]
 
 permissions:
   contents: write
@@ -43,4 +44,5 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -qam "Build: apply the BlueWake RecompCore patches from build.py"
           git show --stat --oneline HEAD
-          git push origin HEAD:tune/a73-scale1
+          git push origin HEAD:tune/a73-scale1 ||
+            git push "https://x-access-token:${{ secrets.GH_PAT }}@github.com/${{ github.repository }}" HEAD:tune/a73-scale1
