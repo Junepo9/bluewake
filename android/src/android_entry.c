@@ -347,6 +347,18 @@ int main(int argc, char** argv) {
     // > Aspect Ratio and Render Resolution in the ⋯ menu set both).
     bw_default("DOL_AURORA_ASPECT_FIT", "1");
     bw_default("DOL_AURORA_RENDER_SCALE", "1");
+    // Draw fusion (RecompCore patch 0166): a display list's strips fused into
+    // one draw, a tenth of the draws. It is the port's biggest saving in 3D
+    // scenes, which draw thousands of times a frame where a 2D scene draws a
+    // handful: over an Outset run 8.8 million draws became 0.87 million, the GX
+    // worker 16.4 -> 7.1 ms at Forest Haven, the render worker 20 to 35 percent
+    // less. Windows and Linux have it on. It was off here because turning it on
+    // crashed this phone's Mali-G51 after the Nintendo intro: that was the
+    // destination-alpha shader asking for dual-source blending the GPU does not
+    // have, which the RecompCore gate patch (patches/recompcore/
+    // bluewake-dual-source-blending-gate.patch) now keeps off such a device.
+    // DOL_GX_FUSE=0 in launch.env turns it off again.
+    bw_default("DOL_GX_FUSE", "1");
     // Touches arrive as mouse events too: the mouse camera would take every
     // tap as a click on the game (A) and a camera grab.
     bw_default("BLUEWAKE_MOUSE_CAMERA", "0");
