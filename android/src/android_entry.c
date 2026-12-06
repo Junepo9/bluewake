@@ -359,6 +359,13 @@ int main(int argc, char** argv) {
     // bluewake-dual-source-blending-gate.patch) now keeps off such a device.
     // DOL_GX_FUSE=0 in launch.env turns it off again.
     bw_default("DOL_GX_FUSE", "1");
+    // Direct-call gate (RecompCore #552): one host word read inline before a
+    // direct call between translated chunks, instead of a call into the check.
+    // Measured +12% on Windows/Linux desktops, +5.5% on a Steam Deck and
+    // +12.9% on an M3 Max (exact, checkpoints identical). It was left closed
+    // on Android ("until it is measured there"); this phone is that
+    // measurement. BLUEWAKE_DIRECT_GATE=0 in launch.env turns it off again.
+    bw_default("BLUEWAKE_DIRECT_GATE", "1");
     // Touches arrive as mouse events too: the mouse camera would take every
     // tap as a click on the game (A) and a camera grab.
     bw_default("BLUEWAKE_MOUSE_CAMERA", "0");
