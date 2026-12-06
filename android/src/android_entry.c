@@ -1,1 +1,1 @@
-PLACEHOLDER
+// BlueWake Android entry shim.
