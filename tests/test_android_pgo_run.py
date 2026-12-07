@@ -243,7 +243,7 @@ class PreFlight(unittest.TestCase):
         return hashlib.sha256(self.training.read_bytes()).hexdigest()
 
     def run_script(self, installed="/data/app/~~abc==/dev.bluewake.BlueWake/base.apk", sha256=None, md5="",
-                   preflight=False):
+                   preflight=False, doctor=False, sdk=None):
         if sha256 is None:
             sha256 = self.training_digest() if self.training.exists() else "f" * 64
         env = dict(os.environ, FAKE_STATE=str(self.state), FAKE_INSTALLED=installed,
@@ -252,6 +252,10 @@ class PreFlight(unittest.TestCase):
                    "--adb", str(self.adb), "--serial", "FAKE", "--out", str(self.out)]
         if preflight:
             command.append("--preflight")
+        if doctor:
+            command.append("--doctor")
+        if sdk is not None:
+            command += ["--sdk", str(sdk)]
         return subprocess.run(command, capture_output=True, text=True, env=env, cwd=REPO, timeout=180)
 
     def adb_commands(self):
@@ -333,6 +337,88 @@ class PreFlight(unittest.TestCase):
         done = self.run_script(sha256="", md5="", preflight=True)
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("could not hash", done.stderr)
+
+    def make_fake_sdk(self):
+        host = "linux-x86_64"
+        if sys.platform == "darwin":
+            host = "darwin-x86_64"
+        elif sys.platform.startswith("win"):
+            host = "windows-x86_64"
+        ndk = self.root / "sdk" / "ndk" / "1.0" / "toolchains" / "llvm" / "prebuilt" / host / "bin"
+        ndk.mkdir(parents=True)
+        tool = ndk / ("llvm-profdata.exe" if sys.platform.startswith("win") else "llvm-profdata")
+        tool.write_text("#!/bin/sh\nexit 0\n")
+        tool.chmod(0o755)
+        return self.root / "sdk"
+
+    def test_doctor_passes_with_local_tooling(self):
+        sdk = self.make_fake_sdk()
+        done = self.run_script(doctor=True, sdk=sdk)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("preflight OK", done.stdout)
+        self.assertIn("doctor OK", done.stdout)
+
+    def test_doctor_refuses_when_local_tooling_is_missing(self):
+        done = self.run_script(doctor=True)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("the Android NDK was not found", done.stderr)
+        self.assertNotIn("doctor OK", done.stdout)
+
+    def test_doctor_still_runs_the_phone_checks(self):
+        sdk = self.make_fake_sdk()
+        done = self.run_script(sha256="0" * 64, doctor=True, sdk=sdk)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("is not WindWakerRecomp-training.apk", done.stderr)
+        self.assertNotIn("doctor OK", done.stdout)
+
+    def test_sigint_restores_and_cleans_up(self):
+        import signal
+        import time
+        # A phone that never reports a completed profile, so the run stays in
+        # its polling loop long enough to be interrupted.
+        fake = self.root / "adb_sigint"
+        fake.write_text('''#!/usr/bin/env python3
+import os, sys
+from pathlib import Path
+state = Path(os.environ["FAKE_STATE"])
+command = " ".join(sys.argv[3:])
+(state / "log").open("a", encoding="utf-8").write(command + "\\n")
+if command.startswith("push "):
+    sys.exit(0)
+text = command[len("shell "):] if command.startswith("shell ") else ""
+path = text[text.index("/sdcard"):] if "/sdcard" in text else ""
+files = path.split("/files")[0] + "/files" if "/Android/data/" in path else ""
+if text == f"ls {files}/game/main.dol":
+    print(f"{files}/game/main.dol")
+elif text.startswith("pm path "):
+    print("package:" + os.environ.get("FAKE_INSTALLED", ""))
+elif text.startswith("sha256sum "):
+    print(os.environ.get("FAKE_SHA256", "") + "  " + text.split()[1])
+elif text.startswith("ls ") and text.endswith("/logs"):
+    seen = state / "logs"
+    count = int(seen.read_text()) if seen.exists() else 0
+    seen.write_text(str(count + 1))
+    print("boot.log" if count == 0 else "session-1.log")
+elif text.startswith("cat ") and text.endswith("session-1.log"):
+    print("[android] retrace=5")
+elif text.startswith("pidof "):
+    print("1234")
+''', encoding="utf-8")
+        fake.chmod(0o755)
+        env = dict(os.environ, FAKE_STATE=str(self.state), FAKE_INSTALLED="/data/app/~~abc==/dev.bluewake.BlueWake/base.apk",
+                   FAKE_SHA256=self.training_digest(), FAKE_MD5="")
+        proc = subprocess.Popen([sys.executable, str(REPO / "scripts/android/pgo_run.py"),
+                                 "--adb", str(fake), "--serial", "FAKE", "--out", str(self.out)],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, cwd=REPO)
+        time.sleep(3)
+        proc.send_signal(signal.SIGINT)
+        stdout, stderr = proc.communicate(timeout=30)
+        self.assertEqual(proc.returncode, 130, stderr)
+        commands = (self.state / "log").read_text().splitlines()
+        self.assertTrue(any("rm -f" in c and "launch.env" in c for c in commands),
+                        "launch.env restored on interrupt")
+        self.assertTrue(any(c.startswith("shell rm -rf") and "pgo/sea" in c for c in commands),
+                        "scratch dir removed on interrupt")
 
 
 if __name__ == "__main__":

@@ -213,7 +213,7 @@ def main():
                         help="like --preflight, but also checks the local tooling (adb, llvm-profdata) the "
                              "run and rebuild need")
     args = parser.parse_args()
-    if not args.preflight and args.retraces <= 0:
+    if not (args.preflight or args.doctor) and args.retraces <= 0:
         parser.error("--retraces must be a retrace count: the run ends when the host reaches it")
 
     package = resolve_package(args.package, args.out)
