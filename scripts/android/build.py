@@ -27,6 +27,10 @@ or upload it.
 
 --ci-container runs the same build inside the Android build container
 (scripts/android/Dockerfile): the toolchain is the image, not this machine.
+
+--instrument-only builds the training APK (an instrumented game module, -O0) and
+stops after installing it: its counts are then taken by a scene played by hand
+(scripts/android/pgo_run.py), instead of the builder's own playbacks.
 """
 import argparse
 import hashlib
@@ -641,24 +645,19 @@ class AndroidBuilder(wb.Builder):
             die(f"adb {' '.join(str(c) for c in command)[:120]} failed: {result.stdout}{result.stderr}")
         return result.stdout if capture else result
 
-    def train_on_device(self, lib):
-        work = self.out / "pgo-device"
-        work.mkdir(parents=True, exist_ok=True)
-        profile = work / "composite.profdata"
-        receipt = work / "training.json"
-        key = self.training_fingerprint()
-        if profile.exists() and receipt.exists() and not self.args.retrain:
-            try:
-                previous = json.loads(receipt.read_text())
-            except ValueError:
-                previous = {}
-            if previous.get("fingerprint") == key and previous.get("profile") == sha256_file(profile):
-                print("reusing the optimization profile trained for these inputs")
-                return self.hashed_profile(profile)
+    def connect_device(self):
+        """--device: the phone, through the SDK's adb."""
         self.adb_exe = self.sdk / ("platform-tools/adb" + EXE)
         devices = subprocess.run([str(self.adb_exe), "devices"], capture_output=True, text=True).stdout
         if self.args.device not in devices:
             die(f"device {self.args.device} is not connected (adb devices)")
+
+    def instrument_module(self, lib, work):
+        """The instrumented game module (-O0, -fprofile-instr-generate) and the
+        training APK holding it, installed on the device. Its counts are the
+        profile the real module is compiled with; --instrument-only stops here,
+        so that a scene played by hand can take the builder's playbacks' place."""
+        work.mkdir(parents=True, exist_ok=True)
         start = time.monotonic()
         module = self.compile_composite(
             work / "composite", "0", ["-fprofile-instr-generate"], ["-fprofile-instr-generate"],
@@ -674,6 +673,38 @@ class AndroidBuilder(wb.Builder):
         print(f"installing the training APK on {self.args.device}")
         self.adb("shell", "am", "force-stop", self.app_id)
         self.adb("install", "-r", "-g", apk, timeout=900)
+        return apk
+
+    def install_instrumented(self, lib):
+        """--instrument-only: the training APK on the phone and nothing played.
+        The scene is run by hand (scripts/android/pgo_run.py), which merges what
+        it counts into OUT/pgo-sea; the module is then compiled with --profile,
+        without the builder's own playbacks to train it first."""
+        self.connect_device()
+        apk = self.instrument_module(lib, self.out / "pgo-device")
+        print(f"\ntraining APK: {apk}")
+        print(f"  it is installed on {self.args.device}: play a scene and collect its counts with")
+        print(f"    python3 scripts/android/pgo_run.py --serial {self.args.device}")
+        print("  then compile the real module with the merged profile, and nothing played:")
+        print(f"    python3 scripts/android/build.py DISC --out {self.out} "
+              f"--profile {self.out / 'pgo-sea/composite.profdata'}")
+
+    def train_on_device(self, lib):
+        work = self.out / "pgo-device"
+        work.mkdir(parents=True, exist_ok=True)
+        profile = work / "composite.profdata"
+        receipt = work / "training.json"
+        key = self.training_fingerprint()
+        if profile.exists() and receipt.exists() and not self.args.retrain:
+            try:
+                previous = json.loads(receipt.read_text())
+            except ValueError:
+                previous = {}
+            if previous.get("fingerprint") == key and previous.get("profile") == sha256_file(profile):
+                print("reusing the optimization profile trained for these inputs")
+                return self.hashed_profile(profile)
+        self.connect_device()
+        self.instrument_module(lib, work)
         for old in work.glob("run-*"):
             shutil.rmtree(old, ignore_errors=True)
         raw = []
@@ -739,10 +770,7 @@ class AndroidBuilder(wb.Builder):
             if previous.get("fingerprint") == key and previous.get("profile") == sha256_file(profile):
                 print("reusing the app's optimization profile trained for these inputs")
                 return
-        self.adb_exe = self.sdk / ("platform-tools/adb" + EXE)
-        devices = subprocess.run([str(self.adb_exe), "devices"], capture_output=True, text=True).stdout
-        if self.args.device not in devices:
-            die(f"device {self.args.device} is not connected (adb devices)")
+        self.connect_device()
         lib = self.build_app(self.out / "app-train", generate=True, name="app-train")
         apk = self.package(module, lib, "WindWakerRecomp-app-training.apk", "apk-app-training", provenance=False,
                            debug=True)
@@ -1004,6 +1032,11 @@ class AndroidBuilder(wb.Builder):
         if args.device and self.profile is None and not args.app_only:
             step("9/10 build the app (libmain.so), for the training APK")
             lib = self.build_app(profile=self.app_profile())
+            if args.instrument_only:
+                step(f"the instrumented game module and its training APK, on {args.device} (--instrument-only: "
+                     "nothing played, no module compiled with a profile)")
+                self.install_instrumented(lib)
+                return
             step(f"local optimization training on {args.device} (the first time: an instrumented game module, "
                  "then two headless playbacks of the opening on the device)")
             self.profile = self.train_on_device(lib)
@@ -1111,6 +1144,9 @@ def parse_args(argv=None):
     parser.add_argument("--profile", type=Path, help="an optimization profile (.profdata) for the game module")
     parser.add_argument("--device", metavar="SERIAL",
                         help="train the optimization profile on this adb device (the phone the game is for)")
+    parser.add_argument("--instrument-only", action="store_true",
+                        help="with --device: build and install the training APK, and stop there; a scene played by "
+                             "hand (scripts/android/pgo_run.py) takes the place of the builder's playbacks")
     parser.add_argument("--retrain", action="store_true", help="train again (the module, and with --train-app the app) although nothing it depends on changed")
     parser.add_argument("--train-app", action="store_true",
                         help="also train the app (libmain.so) on --device, with a drawn playback; the profile "
@@ -1142,6 +1178,15 @@ def parse_args(argv=None):
                          "in docs/ANDROID.md")
         if args.device or args.train_app:
             parser.error("--ci-container cannot reach the phone: train on the host and pass the profile with --profile")
+    if args.instrument_only:
+        if not args.device:
+            parser.error("--instrument-only installs the training APK on the phone: it needs --device SERIAL")
+        if args.app_only:
+            parser.error("--instrument-only compiles the instrumented game module: it cannot take --app-only")
+        if args.train_app:
+            parser.error("--instrument-only stops before the playbacks: it cannot take --train-app")
+        if args.profile is not None:
+            parser.error("--instrument-only is trained on the device, so it cannot take --profile")
     # The Windows builder's defaults and the same checks (scripts/windows/build.py main).
     if not args.conservative:
         for name in wb.WINDOWS_DEFAULT_OPTIMIZATIONS:
