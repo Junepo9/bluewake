@@ -209,6 +209,9 @@ def main():
     parser.add_argument("--preflight", action="store_true",
                         help="run the install, digest and module checks and stop: confirm the phone is set up, "
                              "without starting a scene")
+    parser.add_argument("--doctor", action="store_true",
+                        help="like --preflight, but also checks the local tooling (adb, llvm-profdata) the "
+                             "run and rebuild need")
     args = parser.parse_args()
     if not args.preflight and args.retraces <= 0:
         parser.error("--retraces must be a retrace count: the run ends when the host reaches it")
@@ -264,9 +267,12 @@ def main():
                  f"install the training APK first\n"
                  f"  python3 scripts/android/build.py DISC --device {serial} --instrument-only")
 
-    if args.preflight:
+    if args.preflight or args.doctor:
         print(f"preflight OK: {package} on {serial} has {training.name} installed "
               f"({apk_path}, {algorithm})", flush=True)
+        if args.doctor:
+            profdata = find_profdata(args.llvm_profdata, args.ndk, args.sdk)
+            print(f"doctor OK: local tooling ready ({profdata})", flush=True)
         return
 
     # The session log travels beside the counts, so it says which build they
@@ -349,6 +355,19 @@ def main():
             adb_run("pull", f"{remote}/{name}", args.out / name)
             raw.append(args.out / name)
         completed = True
+    except KeyboardInterrupt:
+        # Leave the phone as we found it: restore launch.env and drop the
+        # scratch directory, so an interrupted run is not left half-set-up.
+        try:
+            restore_launch_env()
+        except Exception:
+            pass
+        if not args.keep_remote:
+            try:
+                shell(f"rm -rf {remote}", False)
+            except Exception:
+                pass
+        sys.exit(130)
     finally:
         if completed:
             write_session_log(text)
@@ -369,11 +388,14 @@ def main():
     stats = subprocess.run([str(profdata), "show", str(profile)], capture_output=True, text=True).stdout
     counted = re.search(r"Total functions: (\d+)", stats)
     total = int(counted[1]) if counted else 0
+    hottest = re.search(r"Maximum function count: (\d+)", stats)
     if total == 0:
         sys.exit(f"the merged profile counted nothing ({profile})")
     retraces = re.findall(r"retrace=(\d+)", text)
     print(f"\n{len(raw)} profile(s) from {remote}: {total} functions counted, to retrace "
           f"{retraces[-1] if retraces else '?'}")
+    if hottest:
+        print(f"  hottest function count: {int(hottest.group(1))}")
     print(f"  merged: {profile}")
     print(f"  session log: {args.out / 'session.log'}")
     rebuild = f"  python3 scripts/android/build.py DISC --out {args.out.parent} --profile {profile}"
