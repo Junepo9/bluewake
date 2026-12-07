@@ -198,5 +198,57 @@ class StalledPlayback(unittest.TestCase):
         self.assertTrue((self.run_dir / "session.log").read_text().count("retrace=178"))
 
 
+class InstrumentOnly(unittest.TestCase):
+    """--instrument-only: the training APK on the phone and nothing played, so
+    that a scene played by hand can take the builder's playbacks' place."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def builder(self, *options):
+        args = ab.parse_args(["GZLE01.iso", "--out", str(self.root / "out"), "--jobs", "1",
+                              "--sdk", str(self.root), *options])
+        builder = ab.AndroidBuilder(args)
+        builder.ndk_bin = self.root
+        return builder
+
+    def test_it_stops_after_installing_the_training_apk(self):
+        builder = self.builder("--device", "fixture", "--instrument-only")
+        apk, installed = self.root / "WindWakerRecomp-training.apk", []
+
+        def adb(*command, **options):
+            if command[0] == "install":
+                installed.append(command[-1])
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        def run(command, **options):
+            devices = "fixture device\n" if "devices" in command else "  bluewake_profile_write\n"
+            return SimpleNamespace(returncode=0, stdout=devices, stderr="")
+
+        with patch.object(builder, "check_tools"), patch.object(builder, "dependencies"), \
+                patch.object(builder, "game_source"), \
+                patch.object(builder, "build_app", return_value=self.root / "libmain.so"), \
+                patch.object(builder, "compile_composite", return_value=self.root / "module.so") as compile_composite, \
+                patch.object(builder, "package", return_value=apk), \
+                patch.object(ab.subprocess, "run", side_effect=run), \
+                patch.object(builder, "adb", side_effect=adb), \
+                patch.object(builder, "device_training_run") as playback:
+            builder.build()
+
+        # One compile, the instrumented module at -O0; no playback, and nothing
+        # compiled with a profile (the module's build is what this avoids).
+        self.assertEqual(compile_composite.call_count, 1)
+        self.assertEqual(compile_composite.call_args[0][1], "0")
+        self.assertIsNone(builder.module_record)
+        self.assertEqual(installed, [apk])
+        self.assertEqual(playback.call_count, 0)
+
+    def test_it_needs_a_device(self):
+        with self.assertRaises(SystemExit):
+            self.builder("--instrument-only")
+
+
 if __name__ == "__main__":
     unittest.main()

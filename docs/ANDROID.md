@@ -117,6 +117,7 @@ The steps and their logs (`build/android/logs`) are the Windows builder's, then:
 | Option | |
 | --- | --- |
 | `--device SERIAL` | Train the optimization profile on this adb device (below) |
+| `--instrument-only` | With `--device`: build and install the training APK, and stop there (the counts come from a scene played by hand, `pgo_run.py`) |
 | `--train-app` | With `--device`, also train the app (`libmain.so`) on the device, with a drawn playback (below) |
 | `--no-app-profile` | Build the app without its trained profile |
 | `--cpu CPU` | `-mcpu` for the module and the app (default `cortex-a78`) |
@@ -135,6 +136,20 @@ them with the NDK's `llvm-profdata` and compiles the real module with them. A sh
 is written at all. The runs use their own memory card; the player's saves are not touched. The profile is made from
 the game, so it stays in `build/android/pgo-device` and is never shared. The training APK is left installed: put
 the real one back with `install.py`.
+
+**A scene played by hand.** `--device SERIAL --instrument-only` builds and installs the same instrumented module
+in its training APK and stops there: no playback, and no module compiled with a profile. `scripts/android/pgo_run.py`
+then takes the counts from a scene the player plays, drawn and at the game's pace: a scratch directory in the app's
+files (`files/pgo/sea`, opened up for the app), a `launch.env` that names the profile file and a retrace budget
+(9000, about 12 minutes of the title's sea at the phone's 12-14 FPS), the app started over the lock screen, the run
+watched until the host returns at that budget and the profile is written, the counts pulled, merged into
+`build/android/pgo-sea/composite.profdata` with the NDK's `llvm-profdata`, and the scratch directory and
+`launch.env` put back as they were. The app is never force-stopped: that loses the counts. Nothing but the profile
+file and the budget is set, so the scene is the player's own - their settings, their card - and a save is loaded
+from the menu once the game starts. The game closes itself at that budget, which is when the profile is written:
+save before then, or the progress since the last save is lost. The module is then compiled with that profile as
+after a training of the builder's own: `build.py DISC --profile build/android/pgo-sea/composite.profdata` (no
+`--device`).
 
 **A playback that stops advancing.** Eight minutes with no retrace is not a slow frame, so the builder ends the run
 there instead of waiting out its cap, and writes what the process was doing into the run's directory: `session.log` as
@@ -331,7 +346,7 @@ The one-time `[perf] panel (android)` line in the log says which of them the pho
 | `android/src/profile_flush.c` | Compiled into training modules only |
 | `android/java/dev/bluewake/android/` | The activity (SDL's, a 60 Hz display request), the ⋯ menu, touch controls and panels (`Overlay`, `MenuView`, `TouchControlsView`), the settings (`Settings`), saves and texture packs (`GameData`), and the log share (`LogProvider`) |
 | `android/AndroidManifest.xml`, `android/res/` | The manifest and the icon (the iOS app's) |
-| `scripts/android/build.py`, `install.py`, `measure.py` | The builder (on top of `scripts/windows/build.py`), the installer, and the speed measurement |
+| `scripts/android/build.py`, `install.py`, `measure.py`, `pgo_run.py` | The builder (on top of `scripts/windows/build.py`), the installer, the speed measurement, and the hand-played training run |
 
 Outside these, the port changes a few lines of shared code: Android leaves out the desktop options menu as iOS
 does (`runtime/host/src/settings_menu.h`), `cmake/composite` accepts extra sources for the training module, and
