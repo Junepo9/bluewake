@@ -102,22 +102,34 @@ def resolve_cpu(explicit, out):
 
 def installed_apk(paths):
     """`pm path`'s answer: the APK the package is installed from, or None when it
-    is not installed (an empty answer)."""
+    is not installed (an empty answer). A bundle lists its base APK and its split
+    APKs, and the game module is in the base."""
     found = [line.split(":", 1)[1].strip() for line in paths.splitlines() if line.startswith("package:")]
+    for path in found:
+        if path.endswith("/base.apk"):
+            return path
     return found[0] if found else None
+
+
+MARKER = b"bluewake_profile_write"
 
 
 def module_is_instrumented(apk):
     """Whether the game module in an APK is the instrumented build's: it exports
     profile_flush.c's bluewake_profile_write, which only a module compiled with
     -fprofile-instr-generate (--instrument-only) defines. A stripped module keeps
-    its dynamic symbols, so the name is in the file the APK stores."""
+    its dynamic symbols, so the name is in the file the APK stores; it is read
+    through in chunks rather than held whole, since the module is large."""
     try:
-        with zipfile.ZipFile(apk) as archive:
-            module = archive.read(f"lib/arm64-v8a/{ab.MODULE}")
-    except (KeyError, OSError, zipfile.BadZipFile):
+        with zipfile.ZipFile(apk) as archive, archive.open(f"lib/arm64-v8a/{ab.MODULE}") as module:
+            carried = b""
+            for chunk in iter(lambda: module.read(1 << 20), b""):
+                if MARKER in carried + chunk:
+                    return True
+                carried = chunk[-len(MARKER):]
+    except (KeyError, OSError, RuntimeError, zipfile.BadZipFile):
         return False
-    return b"bluewake_profile_write" in module
+    return False
 
 
 def find_training_apk(explicit, out):
@@ -242,8 +254,8 @@ def main():
         if answer is not None:
             break
     if answer is None:
-        sys.exit(f"the phone has neither sha256sum nor md5sum to hash {apk_path}: cannot tell whether it is "
-                 f"{training.name}")
+        sys.exit(f"the phone could not hash {apk_path} (neither sha256sum nor md5sum answered): cannot tell "
+                 f"whether it is {training.name}")
     algorithm, installed = answer
     if file_digest(training, algorithm) != installed:
         sys.exit(f"the APK {package} has installed is not {training.name} (its {algorithm} is {installed}): "
@@ -272,7 +284,7 @@ def main():
                          encoding="utf-8", newline="\n")
     before = set(shell(f"ls {files}/logs", False).split())
     print(f"{package} on {serial}; the counts go to {remote}", flush=True)
-    print(f"  the installed APK is the training build ({apk_path})", flush=True)
+    print(f"  the installed APK is the training build ({apk_path}, {algorithm})", flush=True)
     print(f"  play the scene: the run ends itself at retrace {args.retraces}", flush=True)
     completed, raw = False, []
     try:

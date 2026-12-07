@@ -3,7 +3,10 @@
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 import zipfile
@@ -120,6 +123,11 @@ class InstalledModule(unittest.TestCase):
     def test_no_answer_is_not_installed(self):
         self.assertIsNone(pgo.installed_apk(""))
 
+    def test_a_bundle_s_base_apk_is_the_one_the_module_is_in(self):
+        answer = ("package:/data/app/~~abc==/dev.bluewake.BlueWake/split_config.arm64_v8a.apk\n"
+                  "package:/data/app/~~abc==/dev.bluewake.BlueWake/base.apk\n")
+        self.assertEqual(pgo.installed_apk(answer), "/data/app/~~abc==/dev.bluewake.BlueWake/base.apk")
+
 
 class TrainingApk(unittest.TestCase):
     """The training APK beside the build is the one the phone must have installed,
@@ -167,6 +175,128 @@ class Digest(unittest.TestCase):
     def test_the_local_file_is_hashed_the_way_the_phone_hashes_its_own(self):
         self.assertEqual(pgo.file_digest(self.file, "sha256"), hashlib.sha256(b"apk" * 1000).hexdigest())
         self.assertEqual(pgo.file_digest(self.file, "md5"), hashlib.md5(b"apk" * 1000).hexdigest())
+
+
+FAKE_ADB = '''#!/usr/bin/env python3
+"""A phone, as far as scripts/android/pgo_run.py asks: its paths, its hashes, one session log."""
+import os
+import sys
+from pathlib import Path
+
+state = Path(os.environ["FAKE_STATE"])
+command = " ".join(sys.argv[3:])  # drop the adb executable, -s and the serial
+(state / "log").open("a", encoding="utf-8").write(command + "\\n")
+if command.startswith("push "):
+    sys.exit(0)
+text = command[len("shell "):] if command.startswith("shell ") else ""
+path = text[text.index("/sdcard"):] if "/sdcard" in text else ""
+files = path.split("/files")[0] + "/files" if "/Android/data/" in path else ""
+if text == f"ls {files}/game/main.dol":
+    print(f"{files}/game/main.dol")
+elif text.startswith("pm path "):
+    installed = os.environ.get("FAKE_INSTALLED", "")
+    if not installed:
+        sys.exit(1)
+    print("package:" + installed)
+elif text.startswith("sha256sum ") or text.startswith("md5sum "):
+    digest = os.environ.get("FAKE_SHA256" if text.startswith("sha256sum ") else "FAKE_MD5", "")
+    if not digest:
+        sys.exit(1)
+    print(f"{digest}  {text.split()[1]}")
+elif text.startswith("ls ") and text.endswith("/logs"):
+    seen = state / "logs"
+    count = int(seen.read_text()) if seen.exists() else 0
+    seen.write_text(str(count + 1))
+    print("boot.log" if count == 0 else "session-1.log")
+elif text.startswith("cat ") and text.endswith("session-1.log"):
+    print("[android] retrace=10")
+    print("[android] optimization profile written (0)")
+'''
+
+
+class PreFlight(unittest.TestCase):
+    """The pre-flight as the script runs it, not just its helpers: `pm path`, the
+    phone's own hash of the installed APK, and the comparison with the training
+    APK beside the build. A fake adb stands in for the phone."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.out = self.root / "build/android/pgo-sea"
+        self.out.mkdir(parents=True)
+        (self.out.parent / "BuilderProvenance.json").write_text(
+            json.dumps({"package": "dev.bluewake.BlueWake", "cpu": "cortex-a73"}))
+        self.training = self.out.parent / pgo.TRAINING_APK
+        self.write_training_apk(b"\x7fELF....bluewake_profile_write....__llvm_profile_write_file")
+        self.adb = self.root / "adb"
+        self.adb.write_text(FAKE_ADB, encoding="utf-8")
+        self.adb.chmod(0o755)
+        self.state = self.root / "state"
+        self.state.mkdir()
+
+    def write_training_apk(self, module):
+        with zipfile.ZipFile(self.training, "w") as apk:
+            apk.writestr(f"lib/arm64-v8a/{pgo.ab.MODULE}", module)
+
+    def training_digest(self):
+        return hashlib.sha256(self.training.read_bytes()).hexdigest()
+
+    def run_script(self, installed="/data/app/~~abc==/dev.bluewake.BlueWake/base.apk", sha256=None, md5=""):
+        if sha256 is None:
+            sha256 = self.training_digest() if self.training.exists() else "f" * 64
+        env = dict(os.environ, FAKE_STATE=str(self.state), FAKE_INSTALLED=installed,
+                   FAKE_SHA256=sha256, FAKE_MD5=md5)
+        return subprocess.run([sys.executable, str(REPO / "scripts/android/pgo_run.py"),
+                               "--adb", str(self.adb), "--serial", "FAKE", "--out", str(self.out)],
+                              capture_output=True, text=True, env=env, cwd=REPO, timeout=180)
+
+    def adb_commands(self):
+        return (self.state / "log").read_text().splitlines()
+
+    def test_the_training_apk_installed_gets_past_the_check_to_the_run(self):
+        done = self.run_script()
+        self.assertIn("the installed APK is the training build", done.stdout)
+        self.assertIn(", sha256)", done.stdout)
+        # The scene was started, and the run ended on the device's answer, not the check.
+        self.assertIn("no profile in", done.stderr)
+        commands = self.adb_commands()
+        self.assertTrue(any(c.startswith("shell pm path ") for c in commands))
+        self.assertTrue(any(c.startswith("shell sha256sum ") for c in commands))
+        self.assertEqual([c for c in commands if c.startswith("pull ")], [],
+                         "nothing is pulled over adb")
+
+    def test_another_apk_on_the_phone_stops_the_run_before_the_scene(self):
+        done = self.run_script(sha256="0" * 64)
+        self.assertIn("is not WindWakerRecomp-training.apk", done.stderr)
+        self.assertNotIn("the installed APK is the training build", done.stdout)
+        self.assertEqual([c for c in self.adb_commands() if "am start" in c], [], "no scene is started")
+
+    def test_the_phone_s_md5_stands_in_without_sha256sum(self):
+        done = self.run_script(sha256="", md5=hashlib.md5(self.training.read_bytes()).hexdigest())
+        self.assertIn("the installed APK is the training build", done.stdout)
+        self.assertIn(", md5)", done.stdout)
+
+    def test_a_phone_that_cannot_hash_its_apk_is_refused(self):
+        done = self.run_script(sha256="", md5="")
+        self.assertIn("could not hash", done.stderr)
+        self.assertNotIn("the installed APK is the training build", done.stdout)
+
+    def test_an_app_that_is_not_installed_is_refused(self):
+        done = self.run_script(installed="")
+        self.assertIn("is not installed on the device", done.stderr)
+
+    def test_a_training_apk_of_the_real_module_is_refused(self):
+        self.write_training_apk(b"\x7fELF....libgGZLE01_recomp....bluewake_host_main")
+        done = self.run_script()
+        self.assertIn("does not hold the instrumented module", done.stderr)
+        self.assertEqual([c for c in self.adb_commands() if c.startswith("shell pm path")], [])
+
+    def test_without_a_training_apk_there_is_nothing_to_compare(self):
+        self.training.unlink()
+        done = self.run_script()
+        self.assertIn("the training APK is not there", done.stderr)
+        self.assertEqual([c for c in self.adb_commands() if c.startswith("shell pm path")], [])
 
 
 if __name__ == "__main__":
