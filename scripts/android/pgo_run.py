@@ -262,6 +262,13 @@ def main():
                  f"install the training APK first\n"
                  f"  python3 scripts/android/build.py DISC --device {serial} --instrument-only")
 
+    # The session log travels beside the counts, so it says which build they
+    # came from: the APK's name and the digest the phone's copy was verified at.
+    header = f"# build: {training.name} {algorithm}={installed}\n"
+
+    def write_session_log(text):
+        (args.out / "session.log").write_text(header + text, encoding="utf-8")
+
     # launch.env is put back as it was, so the run leaves the app as it found it.
     previous_env = shell(f"cat {files}/launch.env 2>/dev/null", False)
 
@@ -312,7 +319,7 @@ def main():
             if "optimization profile written" in text and not alive:
                 break
             if not alive:
-                (args.out / "session.log").write_text(text, encoding="utf-8")
+                write_session_log(text)
                 if "LLVM_PROFILE_FILE is set but the module is not instrumented" in text:
                     sys.exit("the installed module is not instrumented: install the training APK first\n"
                              "  python3 scripts/android/build.py DISC --device SERIAL --instrument-only")
@@ -323,7 +330,7 @@ def main():
                 print(f"  retrace {latest}/{args.retraces}", flush=True)
                 last_print = time.time()
             if time.time() > deadline:
-                (args.out / "session.log").write_text(text, encoding="utf-8")
+                write_session_log(text)
                 print(f"  still running after {args.timeout} min, at retrace {latest}", flush=True)
                 sys.exit(f"the run has not reached its budget of {args.retraces} retraces; it is still running and "
                          f"will write its profile when it does.\n  Re-run with a smaller --retraces for a shorter run, "
@@ -337,7 +344,7 @@ def main():
         completed = True
     finally:
         if completed:
-            (args.out / "session.log").write_text(text, encoding="utf-8")
+            write_session_log(text)
             restore_launch_env()
             if not args.keep_remote:
                 shell(f"rm -rf {remote}", False)

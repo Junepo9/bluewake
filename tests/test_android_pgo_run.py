@@ -266,6 +266,13 @@ class PreFlight(unittest.TestCase):
         self.assertEqual([c for c in commands if c.startswith("pull ")], [],
                          "nothing is pulled over adb")
 
+    def test_the_session_log_says_which_build_the_counts_came_from(self):
+        self.run_script()
+        log = (self.out / "session.log").read_text()
+        self.assertTrue(log.startswith(f"# build: {pgo.TRAINING_APK} sha256={self.training_digest()}\n"), log)
+        # The header is a header: the device's own log follows it.
+        self.assertIn("[android] optimization profile written", log.split("\n", 1)[1])
+
     def test_another_apk_on_the_phone_stops_the_run_before_the_scene(self):
         done = self.run_script(sha256="0" * 64)
         self.assertIn("is not WindWakerRecomp-training.apk", done.stderr)
@@ -276,6 +283,10 @@ class PreFlight(unittest.TestCase):
         done = self.run_script(sha256="", md5=hashlib.md5(self.training.read_bytes()).hexdigest())
         self.assertIn("the installed APK is the training build", done.stdout)
         self.assertIn(", md5)", done.stdout)
+        log = (self.out / "session.log").read_text()
+        self.assertTrue(
+            log.startswith(f"# build: {pgo.TRAINING_APK} md5={hashlib.md5(self.training.read_bytes()).hexdigest()}\n"),
+            log)
 
     def test_a_phone_that_cannot_hash_its_apk_is_refused(self):
         done = self.run_script(sha256="", md5="")
