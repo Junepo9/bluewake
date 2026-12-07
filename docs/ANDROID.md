@@ -144,12 +144,15 @@ files (`files/pgo/sea`, opened up for the app), a `launch.env` that names the pr
 (9000, about 12 minutes of the title's sea at the phone's 12-14 FPS), the app started over the lock screen, the run
 watched until the host returns at that budget and the profile is written, the counts pulled, merged into
 `build/android/pgo-sea/composite.profdata` with the NDK's `llvm-profdata`, and the scratch directory and
-`launch.env` put back as they were. The app is never force-stopped: that loses the counts. Nothing but the profile
+`launch.env` put back as they were. Before the scene starts it checks that the module the app has installed is
+the instrumented one, pulling the APK and looking for the instrumented module's writer: an uninstrumented app is
+caught before a scene is played, not when the run ends with no profile to write. The app is never force-stopped:
+that loses the counts. Nothing but the profile
 file and the budget is set, so the scene is the player's own - their settings, their card - and a save is loaded
 from the menu once the game starts. The game closes itself at that budget, which is when the profile is written:
 save before then, or the progress since the last save is lost. The module is then compiled with that profile as
 after a training of the builder's own: `build.py DISC --profile build/android/pgo-sea/composite.profdata` (no
-`--device`).
+`--device`), for the `-mcpu` the build beside it recorded in its `BuilderProvenance.json`.
 
 **A playback that stops advancing.** Eight minutes with no retrace is not a slow frame, so the builder ends the run
 there instead of waiting out its cap, and writes what the process was doing into the run's directory: `session.log` as

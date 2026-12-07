@@ -15,7 +15,11 @@ the app), a launch.env naming the profile file and a retrace budget, the app
 started over the lock screen, the run watched until the host returns at the
 budget and the profile is written (the app is never force-stopped: that loses
 the counts), the counts pulled, merged with the NDK's llvm-profdata, and the
-scratch directory and launch.env taken away again.
+scratch directory and launch.env taken away again. Before any of that the module
+the app has installed is checked: its APK is pulled and the game module in it
+must export the instrumented build's bluewake_profile_write, since a module that
+is not instrumented only says so when the run ends, with no profile and the
+scene wasted.
 
 The launch.env sets nothing but the profile file and the budget, so the scene is
 the player's own: their settings, their memory card, drawn and paced. Load a save
@@ -27,6 +31,9 @@ Then compile the real module with the merged profile, as the builder would after
 its own training:
 
     python scripts/android/build.py DISC --out build/android --profile build/android/pgo-sea/composite.profdata
+
+The rebuild is named with the -mcpu the app's build beside it (OUT's
+BuilderProvenance.json) was made with, not one assumed.
 
 The profile is made from the game: it stays in build/android/pgo-sea and is
 never shared.
@@ -40,6 +47,7 @@ import re
 import subprocess
 import sys
 import time
+import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import install  # noqa: E402  (find_adb, pick_serial)
@@ -60,16 +68,51 @@ def launch_env(remote, retraces, extra=()):
     return [f"LLVM_PROFILE_FILE={remote}/%m-%p.profraw", f"BLUEWAKE_MAX_RETRACES={retraces}", *extra]
 
 
+def build_provenance(out):
+    """The build beside the run's directory (OUT/../BuilderProvenance.json), which
+    is what the run follows: the package it was installed as and the -mcpu the
+    module was named with. {} when there is no build record."""
+    provenance = Path(out).parent / "BuilderProvenance.json"
+    if not provenance.exists():
+        return {}
+    try:
+        record = json.loads(provenance.read_text())
+    except ValueError:
+        return {}
+    return record if isinstance(record, dict) else {}
+
+
 def resolve_package(explicit, out):
     """The app to run: --package, else the one the build in the directory above
-    the run's (BuilderProvenance.json) used, else the default."""
-    provenance = Path(out).parent / "BuilderProvenance.json"
-    if explicit is None and provenance.exists():
-        try:
-            explicit = json.loads(provenance.read_text()).get("package")
-        except ValueError:
-            explicit = None
-    return explicit or install.DEFAULT_PACKAGE
+    the run's used, else the default."""
+    return explicit or build_provenance(out).get("package") or install.DEFAULT_PACKAGE
+
+
+def resolve_cpu(explicit, out):
+    """The -mcpu the rebuilt module is named with: --cpu, else the one the build
+    beside the run's directory was made with, else None (the builder's own
+    default: the run cannot know the phone better than the build that ran on it)."""
+    return explicit or build_provenance(out).get("cpu") or None
+
+
+def installed_apk(paths):
+    """`pm path`'s answer: the APK the package is installed from, or None when it
+    is not installed (an empty answer)."""
+    found = [line.split(":", 1)[1].strip() for line in paths.splitlines() if line.startswith("package:")]
+    return found[0] if found else None
+
+
+def module_is_instrumented(apk):
+    """Whether the game module in an APK is the instrumented build's: it exports
+    profile_flush.c's bluewake_profile_write, which only a module compiled with
+    -fprofile-instr-generate (--instrument-only) defines. A stripped module keeps
+    its dynamic symbols, so the name is in the file the APK stores."""
+    try:
+        with zipfile.ZipFile(apk) as archive:
+            module = archive.read(f"lib/arm64-v8a/{ab.MODULE}")
+    except (KeyError, OSError, zipfile.BadZipFile):
+        return False
+    return b"bluewake_profile_write" in module
 
 
 def find_profdata(explicit, ndk, sdk):
@@ -110,13 +153,15 @@ def main():
     parser.add_argument("--ndk", type=Path, help="the Android NDK (default: the newest in the SDK)")
     parser.add_argument("--sdk", type=Path, help="the Android SDK (default: ANDROID_HOME)")
     parser.add_argument("--llvm-profdata", type=Path, help="llvm-profdata (default: the NDK's)")
-    parser.add_argument("--cpu", default="cortex-a78", help="the -mcpu the rebuild is named with (default cortex-a78)")
+    parser.add_argument("--cpu", help="the -mcpu the rebuild is named with (default: the one the build in "
+                                       "--out's parent was made with, else the builder's own)")
     parser.add_argument("--keep-remote", action="store_true", help="leave the run's directory on the device")
     args = parser.parse_args()
     if args.retraces <= 0:
         parser.error("--retraces must be a retrace count: the run ends when the host reaches it")
 
     package = resolve_package(args.package, args.out)
+    cpu = resolve_cpu(args.cpu, args.out)
     adb = install.find_adb(args.adb)
     serial = install.pick_serial(adb, args.serial)
     files = f"/sdcard/Android/data/{package}/files"
@@ -133,6 +178,25 @@ def main():
 
     if not shell(f"ls {files}/game/main.dol", False).strip().endswith("main.dol"):
         sys.exit(f"{package} has no game files on the device: run scripts/android/install.py first")
+
+    # Before the scene, not after: a module that is not instrumented says so only
+    # when the host returns at the budget, with no profile to write (the counts
+    # are written by android_entry.c through the module's own writer).
+    apk_path = installed_apk(shell(f"pm path {package}", False))
+    if apk_path is None:
+        sys.exit(f"{package} is not installed on the device: install the training APK first\n"
+                 f"  python3 scripts/android/build.py DISC --device {serial} --instrument-only")
+    local_apk = args.out / "installed.apk"
+    local_apk.unlink(missing_ok=True)  # a stale one must not stand in for the pull
+    adb_run("pull", apk_path, local_apk, check=False)
+    if not local_apk.exists():
+        sys.exit(f"could not pull {apk_path} to check its game module: is the app installed from an APK adb "
+                 f"can read?")
+    instrumented = module_is_instrumented(local_apk)
+    local_apk.unlink(missing_ok=True)
+    if not instrumented:
+        sys.exit(f"the game module {package} has installed is not instrumented: install the training APK first\n"
+                 f"  python3 scripts/android/build.py DISC --device {serial} --instrument-only")
 
     # launch.env is put back as it was, so the run leaves the app as it found it.
     previous_env = shell(f"cat {files}/launch.env 2>/dev/null", False)
@@ -156,6 +220,7 @@ def main():
                          encoding="utf-8", newline="\n")
     before = set(shell(f"ls {files}/logs", False).split())
     print(f"{package} on {serial}; the counts go to {remote}", flush=True)
+    print(f"  the installed module is instrumented ({apk_path})", flush=True)
     print(f"  play the scene: the run ends itself at retrace {args.retraces}", flush=True)
     completed, raw = False, []
     try:
@@ -233,8 +298,11 @@ def main():
           f"{retraces[-1] if retraces else '?'}")
     print(f"  merged: {profile}")
     print(f"  session log: {args.out / 'session.log'}")
+    rebuild = f"  python3 scripts/android/build.py DISC --out {args.out.parent} --profile {profile}"
+    if cpu:
+        rebuild += f" --cpu {cpu}"
     print("\ncompile the real module with it (no --device: this is not a training run):")
-    print(f"  python3 scripts/android/build.py DISC --out {args.out.parent} --profile {profile} --cpu {args.cpu}")
+    print(rebuild)
     print("then put the real APK back on with scripts/android/install.py")
 
 

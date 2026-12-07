@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+import zipfile
 
 REPO = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("android_pgo_run", REPO / "scripts/android/pgo_run.py")
@@ -53,6 +54,70 @@ class Package(unittest.TestCase):
 
     def test_without_a_build_it_is_the_default_package(self):
         self.assertEqual(pgo.resolve_package(None, self.out), pgo.install.DEFAULT_PACKAGE)
+
+
+class Cpu(unittest.TestCase):
+    """The rebuild is named with the -mcpu the build beside the run was made with."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.out = Path(self.tmp.name) / "build/android/pgo-sea"
+
+    def write_provenance(self, record):
+        provenance = self.out.parent / "BuilderProvenance.json"
+        provenance.parent.mkdir(parents=True, exist_ok=True)
+        provenance.write_text(json.dumps(record))
+
+    def test_the_build_s_cpu_names_the_rebuild(self):
+        self.write_provenance({"package": "dev.bluewake.BlueWake", "cpu": "cortex-a73"})
+        self.assertEqual(pgo.resolve_cpu(None, self.out), "cortex-a73")
+
+    def test_an_explicit_cpu_wins(self):
+        self.write_provenance({"cpu": "cortex-a73"})
+        self.assertEqual(pgo.resolve_cpu("cortex-a78", self.out), "cortex-a78")
+
+    def test_without_a_build_the_builder_s_own_default_applies(self):
+        self.assertIsNone(pgo.resolve_cpu(None, self.out))
+
+    def test_a_build_without_a_cpu_leaves_it_to_the_builder(self):
+        self.write_provenance({"package": "dev.bluewake.BlueWake"})
+        self.assertIsNone(pgo.resolve_cpu(None, self.out))
+
+
+class InstalledModule(unittest.TestCase):
+    """The module the app has installed is checked before the scene, not when the
+    run ends with no profile to write and the scene wasted."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.apk = Path(self.tmp.name) / "app.apk"
+
+    def write_apk(self, module):
+        with zipfile.ZipFile(self.apk, "w") as apk:
+            if module is not None:
+                apk.writestr(f"lib/arm64-v8a/{pgo.ab.MODULE}", module)
+
+    def test_the_training_apk_s_module_is_instrumented(self):
+        # profile_flush.c's writer, which only the -fprofile-instr-generate build adds.
+        self.write_apk(b"\x7fELF....bluewake_profile_write....__llvm_profile_write_file")
+        self.assertTrue(pgo.module_is_instrumented(self.apk))
+
+    def test_the_real_apk_s_module_is_not(self):
+        self.write_apk(b"\x7fELF....libgGZLE01_recomp....bluewake_host_main")
+        self.assertFalse(pgo.module_is_instrumented(self.apk))
+
+    def test_an_apk_without_the_game_module_is_not_instrumented(self):
+        self.write_apk(None)
+        self.assertFalse(pgo.module_is_instrumented(self.apk))
+
+    def test_pm_path_s_answer_is_the_apk_the_package_runs_from(self):
+        answer = "package:/data/app/~~abc==/dev.bluewake.BlueWake-def/base.apk\n"
+        self.assertEqual(pgo.installed_apk(answer), "/data/app/~~abc==/dev.bluewake.BlueWake-def/base.apk")
+
+    def test_no_answer_is_not_installed(self):
+        self.assertIsNone(pgo.installed_apk(""))
 
 
 if __name__ == "__main__":
