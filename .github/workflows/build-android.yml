@@ -26,9 +26,27 @@ jobs:
         run: |
           python3 scripts/android/build.py GZLE01.iso --ci-container --cpu cortex-a73
 
+      - name: Stage game files for upload
+        run: |
+          set -euo pipefail
+          mkdir -p build/android/game
+          if [ -f GZLE01.iso ]; then
+            cp GZLE01.iso build/android/game/GZLE01.iso
+          fi
+          ls -lh build/android/game
+          du -sh build/android/game
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: WindWakerRecomp-APK
           path: build/android/WindWakerRecomp.apk
           retention-days: 7
+
+      - name: Upload game files artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WindWakerRecomp-game-files
+          path: build/android/game
+          retention-days: 7
+          if-no-files-found: error
