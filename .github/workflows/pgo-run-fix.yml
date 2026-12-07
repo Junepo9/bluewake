@@ -15,16 +15,21 @@ jobs:
           PYTHONDONTWRITEBYTECODE: '1'
         run: |
           python3 - <<'PY'
-          import base64, re
+          import base64, hashlib, re
           lines = open('.github/workflows/pgo-run-hash.yml', encoding='utf-8').read().split('\n')
           start = next(i for i, line in enumerate(lines) if 'base64 -d' in line) + 1
           end = next(i for i, line in enumerate(lines[start:], start) if line.strip() == 'PATCH')
           payload = re.sub(r'\s+', '', '\n'.join(lines[start:end]))
-          patch = base64.b64decode(payload).decode()
-          patch, count = re.subn(r'(?m)^\+\s+help=f"the training APK',
-                                 '+                        help=f"the training APK', patch)
-          assert count == 1, count
-          open('/tmp/tune.patch', 'w', encoding='utf-8').write(patch)
+          patch = base64.b64decode(payload).decode().split('\n')
+          patch[82] = re.sub(r'^\+\s+help=f"the training APK', '+                        help=f"the training APK', patch[82])
+          patch[95] = '+' + patch[95]
+          patch[101] = ' ' + patch[101]
+          patch[118] = '+' + patch[118][2:]
+          patch[163] = patch[163].replace('the training APK hashed here', 'the training APK is hashed here')
+          text = '\n'.join(patch)
+          digest = hashlib.sha256(text.encode()).hexdigest()
+          assert digest == 'a3941c0e3c1312bb600489aa796e0984ce4dd9ca1f27296aeabc61c193a9f61a', digest
+          open('/tmp/tune.patch', 'w', encoding='utf-8').write(text)
           PY
           git apply --whitespace=nowarn /tmp/tune.patch
           echo "c2c634fc2c9b9767db1228bf10f8f5b241597b45 scripts/android/pgo_run.py" > /tmp/want
