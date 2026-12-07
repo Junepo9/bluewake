@@ -25,6 +25,11 @@
 // variables before SDL_main runs.
 // Every default is only a default: an environment variable that is already
 // set wins.
+// cpu_set_t and sched_setaffinity are GNU extensions of bionic's <sched.h>.
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 
@@ -34,15 +39,15 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
-#include <sched.h>
-#include <sys/resource.h>
 
 #include "disc_import.h"
 
@@ -264,7 +269,7 @@ static void resolve_dirs(void) {
         snprintf(g_data_dir, sizeof g_data_dir, "%s", internal);
     snprintf(g_internal_dir, sizeof g_internal_dir, "%s", internal != NULL ? internal : g_data_dir);
     mkdir(g_data_dir, 0755);
-    snprintf(g_game_dir, sizeof g_game_dir, "%s", external);
+    snprintf(g_game_dir, sizeof g_game_dir, "%s/game", g_data_dir);
     mkdir(g_game_dir, 0755);
 }
 
@@ -301,76 +306,69 @@ static void fatal_box(const char* message) {
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "BlueWake", message, NULL);
 }
 
-static void bw_optimize_cpu_gpu(void) {
-    const char* disable = getenv("BLUEWAKE_CPU_AFFINITY");
-    if (disable != NULL && disable[0] == '0') {
-        fprintf(stderr, "[android] CPU affinity/governor disabled by BLUEWAKE_CPU_AFFINITY=0\n");
+// A core's highest clock in kHz, or 0 when the phone does not publish one.
+// cpuinfo_max_freq is the core's own ceiling; scaling_max_freq is what the
+// governor currently allows, which a thermal cap would misreport as a slow core.
+static long core_max_khz(int cpu) {
+    char path[128];
+    snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", cpu);
+    FILE* f = fopen(path, "r");
+    if (f == NULL)
+        return 0;
+    long khz = 0;
+    if (fscanf(f, "%ld", &khz) != 1)
+        khz = 0;
+    fclose(f);
+    return khz;
+}
+
+// The frame is one thread's work (#93), and Android starts it on whichever
+// core it likes: a little core runs it at half a big core's clock. Pin it to
+// the fastest cluster, found by the clocks the phone publishes rather than by
+// core number, and ask for a higher priority. A phone that publishes no clocks,
+// or whose cores are all alike, is left as it was.
+static void bw_tune_game_thread(void) {
+    const char* off = getenv("BLUEWAKE_CPU_AFFINITY");
+    if (off != NULL && off[0] == '0') {
+        fprintf(stderr, "[android] CPU affinity off (BLUEWAKE_CPU_AFFINITY=0)\n");
         return;
     }
 
-    // --- Thread priority: boost the game thread ---
-    if (setpriority(PRIO_PROCESS, 0, -10) == 0) {
-        fprintf(stderr, "[android] thread priority set to nice -10\n");
+    // Nice is per-thread here. An unprivileged app is usually refused a
+    // negative value, so say which way it went rather than assume it worked.
+    const int nice_status = setpriority(PRIO_PROCESS, 0, -10);
+    fprintf(stderr, "[android] nice -10: %s\n",
+            nice_status == 0 ? "set" : strerror(errno));
+
+    const int ncpus = (int)sysconf(_SC_NPROCESSORS_CONF);
+    long khz[CPU_SETSIZE] = {0};
+    long fastest = 0;
+    int cores = 0;
+    for (int cpu = 0; cpu < ncpus && cpu < CPU_SETSIZE; cpu++) {
+        khz[cpu] = core_max_khz(cpu);
+        if (khz[cpu] > fastest)
+            fastest = khz[cpu];
+        cores++;
     }
-
-    // --- CPU affinity: pin to big cores (detected by max frequency) ---
-    int ncpus = (int)sysconf(_SC_NPROCESSORS_CONF);
-    if (ncpus < 1) ncpus = 1;
-    if (ncpus > 64) ncpus = 64;
-
-    long max_freq = 0;
-    for (int i = 0; i < ncpus; i++) {
-        char path[256];
-        snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_max_freq", i);
-        FILE* f = fopen(path, "r");
-        if (f) {
-            long freq = 0;
-            if (fscanf(f, "%ld", &freq) == 1 && freq > max_freq) {
-                max_freq = freq;
-            }
-            fclose(f);
-        }
+    if (fastest == 0) {
+        fprintf(stderr, "[android] no CPU clocks published; affinity unchanged\n");
+        return;
     }
 
     cpu_set_t mask;
     CPU_ZERO(&mask);
-    int big_count = 0;
-    int total_count = 0;
-
-    for (int i = 0; i < ncpus; i++) {
-        char path[256];
-        snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_max_freq", i);
-        FILE* f = fopen(path, "r");
-        long freq = 0;
-        int has_freq = 0;
-        if (f) {
-            if (fscanf(f, "%ld", &freq) == 1) has_freq = 1;
-            fclose(f);
-        }
-        total_count++;
-        // Include this core if it has the max frequency, or if no freq info
-        // is available at all (single-cluster / uniform device).
-        if ((max_freq > 0 && has_freq && freq == max_freq) || (max_freq == 0)) {
-            CPU_SET(i, &mask);
-            big_count++;
-        }
+    for (int cpu = 0; cpu < cores; cpu++) {
+        if (khz[cpu] == fastest)
+            CPU_SET(cpu, &mask);
     }
-
-    if (big_count > 0 && big_count < total_count) {
-        if (sched_setaffinity(0, sizeof mask, &mask) == 0) {
-            fprintf(stderr, "[android] pinned to %d big cores (of %d total)\n", big_count, total_count);
-        } else {
-            fprintf(stderr, "[android] sched_setaffinity failed: %s\n", strerror(errno));
-        }
-    } else if (big_count == total_count && total_count > 0) {
-        fprintf(stderr, "[android] uniform CPU (%d cores), no affinity change\n", total_count);
+    if (CPU_COUNT(&mask) == cores)
+        return; // one cluster, nothing to pin away from
+    if (sched_setaffinity(0, sizeof mask, &mask) != 0) {
+        fprintf(stderr, "[android] sched_setaffinity failed: %s\n", strerror(errno));
+        return;
     }
-
-    // The GPU shows 0ms in session logs: it is not the bottleneck on this phone.
-    // The game thread (93% CPU in 3D scenes) is. CPU affinity and thread
-    // priority make that measurement honest and prevent thermal migration
-    // from skewing results.
-    fprintf(stderr, "[android] CPU optimization done\n");
+    fprintf(stderr, "[android] pinned to the %d fastest cores of %d (%ld MHz)\n",
+            CPU_COUNT(&mask), cores, fastest / 1000);
 }
 
 int main(int argc, char** argv) {
@@ -398,9 +396,8 @@ int main(int argc, char** argv) {
         fclose(env_file);
     }
 
-    // Pin the game thread to big cores and boost its priority.
-    // Free: makes all other measurements honest.
-    bw_optimize_cpu_gpu();
+    // After launch.env, so BLUEWAKE_CPU_AFFINITY=0 there turns it off.
+    bw_tune_game_thread();
 
     // The same play configuration as the Windows and iOS apps. And, as on
     // iOS, the player's inputs next to the moments the game reads them.
@@ -414,8 +411,9 @@ int main(int argc, char** argv) {
     bw_default("BLUEWAKE_DSP_MODE", "hle");
     bw_default("BLUEWAKE_CLOCK", "now");
     bw_default("BLUEWAKE_NATIVE_MATH", "1");
-    // The direct-call gate (RecompCore #552): +12% on desktops, measured now on
-    // this phone. On by default; BLUEWAKE_DIRECT_GATE=0 in launch.env turns it off.
+    // The direct-call gate (#552): +12% on desktops. main.c leaves it closed on
+    // Android until it has been measured here, and this phone is that
+    // measurement. BLUEWAKE_DIRECT_GATE=0 in launch.env turns it off again.
     bw_default("BLUEWAKE_DIRECT_GATE", "1");
     // Present without waiting on the display. A phone compositor holds the buffer the way
     // Wayland does, and a FIFO present waits on the game thread: a frame that misses the
@@ -521,7 +519,7 @@ int main(int argc, char** argv) {
             if (__llvm_profile_set_filename != NULL)
                 __llvm_profile_set_filename(getenv("LLVM_PROFILE_FILE"));
             const int result = __llvm_profile_write_file();
-            fprintf(stderr, "[android] optimization profile written (%d)\n", result);
+            fprintf(stderr, "[android] the app's optimization profile written (%d)\n", result);
             if (__llvm_profile_reset_counters != NULL)
                 __llvm_profile_reset_counters();
         }
