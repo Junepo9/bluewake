@@ -144,10 +144,11 @@ files (`files/pgo/sea`, opened up for the app), a `launch.env` that names the pr
 (9000, about 12 minutes of the title's sea at the phone's 12-14 FPS), the app started over the lock screen, the run
 watched until the host returns at that budget and the profile is written, the counts pulled, merged into
 `build/android/pgo-sea/composite.profdata` with the NDK's `llvm-profdata`, and the scratch directory and
-`launch.env` put back as they were. Before the scene starts it checks that the module the app has installed is
-the instrumented one, pulling the APK and looking for the instrumented module's writer: an uninstrumented app is
-caught before a scene is played, not when the run ends with no profile to write. The app is never force-stopped:
-that loses the counts. Nothing but the profile
+`launch.env` put back as they were. Before the scene starts it checks that the app installed is the training
+build: the training APK beside the build must hold the instrumented module (its writer, `bluewake_profile_write`),
+and the phone hashes its own copy of the installed APK for comparison, so a hundreds-of-megabytes APK never comes
+over adb. An uninstrumented app is caught before a scene is played, not when the run ends with no profile to
+write. The app is never force-stopped: that loses the counts. Nothing but the profile
 file and the budget is set, so the scene is the player's own - their settings, their card - and a save is loaded
 from the menu once the game starts. The game closes itself at that budget, which is when the profile is written:
 save before then, or the progress since the last save is lost. The module is then compiled with that profile as

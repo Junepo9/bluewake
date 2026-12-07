@@ -15,11 +15,12 @@ the app), a launch.env naming the profile file and a retrace budget, the app
 started over the lock screen, the run watched until the host returns at the
 budget and the profile is written (the app is never force-stopped: that loses
 the counts), the counts pulled, merged with the NDK's llvm-profdata, and the
-scratch directory and launch.env taken away again. Before any of that the module
-the app has installed is checked: its APK is pulled and the game module in it
-must export the instrumented build's bluewake_profile_write, since a module that
-is not instrumented only says so when the run ends, with no profile and the
-scene wasted.
+scratch directory and launch.env taken away again. Before any of that the app on
+the phone is checked: the training APK beside the build must hold the
+instrumented module (it exports bluewake_profile_write), and the phone's copy of
+the installed APK must hash the same as that file, hashed on the phone itself so
+a large APK never comes over adb. An uninstrumented module only says so when the
+run ends, with no profile written and the scene wasted.
 
 The launch.env sets nothing but the profile file and the budget, so the scene is
 the player's own: their settings, their memory card, drawn and paced. Load a save
@@ -39,6 +40,7 @@ The profile is made from the game: it stays in build/android/pgo-sea and is
 never shared.
 """
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -58,6 +60,9 @@ ab = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(ab)
 ACTIVITY = ab.ACTIVITY
 POLL_SECONDS = 10
+# The training APK build.py's --instrument-only packages in its OUT (the run's
+# --out is a directory inside that OUT).
+TRAINING_APK = "WindWakerRecomp-training.apk"
 
 
 def launch_env(remote, retraces, extra=()):
@@ -115,6 +120,38 @@ def module_is_instrumented(apk):
     return b"bluewake_profile_write" in module
 
 
+def find_training_apk(explicit, out):
+    """The training APK --instrument-only packaged, beside the run's build
+    (OUT/../WindWakerRecomp-training.apk), or None when it is not there."""
+    if explicit:
+        return Path(explicit)
+    training = Path(out).parent / TRAINING_APK
+    return training if training.exists() else None
+
+
+def parse_digest(answer):
+    """`sha256sum` or `md5sum`'s answer for one file: (algorithm, digest), or None
+    when the phone answered neither."""
+    parts = answer.split()
+    if parts and all(c in "0123456789abcdef" for c in parts[0].lower()):
+        digest = parts[0].lower()
+        if len(digest) == 64:
+            return "sha256", digest
+        if len(digest) == 32:
+            return "md5", digest
+    return None
+
+
+def file_digest(path, algorithm):
+    """A local file's digest, with the algorithm the phone hashed its own copy
+    with (sha256 or md5)."""
+    digest = hashlib.new(algorithm)
+    with open(path, "rb") as source:
+        for chunk in iter(lambda: source.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def find_profdata(explicit, ndk, sdk):
     """The NDK's llvm-profdata, which is what the module's counts were compiled
     against (as the builder's own training merges with)."""
@@ -155,6 +192,8 @@ def main():
     parser.add_argument("--llvm-profdata", type=Path, help="llvm-profdata (default: the NDK's)")
     parser.add_argument("--cpu", help="the -mcpu the rebuild is named with (default: the one the build in "
                                        "--out's parent was made with, else the builder's own)")
+    parser.add_argument("--apk", type=Path,
+                        help=f"the training APK the build made (default: {TRAINING_APK} beside --out's build)")
     parser.add_argument("--keep-remote", action="store_true", help="leave the run's directory on the device")
     args = parser.parse_args()
     if args.retraces <= 0:
@@ -181,21 +220,34 @@ def main():
 
     # Before the scene, not after: a module that is not instrumented says so only
     # when the host returns at the budget, with no profile to write (the counts
-    # are written by android_entry.c through the module's own writer).
+    # are written by android_entry.c through the module's own writer). Cheaply,
+    # with nothing large over adb: the training APK the build made is beside the
+    # run, its module is the instrumented one, and the phone hashes its own copy
+    # of the installed APK to say whether that is the APK it has.
+    training = find_training_apk(args.apk, args.out)
+    if training is None or not training.exists():
+        sys.exit(f"the training APK is not there ({training or Path(args.out).parent / TRAINING_APK}): pass "
+                 f"--apk PATH, or build one with\n"
+                 f"  python3 scripts/android/build.py DISC --device {serial} --instrument-only")
+    if not module_is_instrumented(training):
+        sys.exit(f"{training} does not hold the instrumented module: build the training APK with\n"
+                 f"  python3 scripts/android/build.py DISC --device {serial} --instrument-only")
     apk_path = installed_apk(shell(f"pm path {package}", False))
     if apk_path is None:
         sys.exit(f"{package} is not installed on the device: install the training APK first\n"
                  f"  python3 scripts/android/build.py DISC --device {serial} --instrument-only")
-    local_apk = args.out / "installed.apk"
-    local_apk.unlink(missing_ok=True)  # a stale one must not stand in for the pull
-    adb_run("pull", apk_path, local_apk, check=False)
-    if not local_apk.exists():
-        sys.exit(f"could not pull {apk_path} to check its game module: is the app installed from an APK adb "
-                 f"can read?")
-    instrumented = module_is_instrumented(local_apk)
-    local_apk.unlink(missing_ok=True)
-    if not instrumented:
-        sys.exit(f"the game module {package} has installed is not instrumented: install the training APK first\n"
+    answer = None
+    for tool in ("sha256sum", "md5sum"):
+        answer = parse_digest(shell(f"{tool} {apk_path} 2>/dev/null", False))
+        if answer is not None:
+            break
+    if answer is None:
+        sys.exit(f"the phone has neither sha256sum nor md5sum to hash {apk_path}: cannot tell whether it is "
+                 f"{training.name}")
+    algorithm, installed = answer
+    if file_digest(training, algorithm) != installed:
+        sys.exit(f"the APK {package} has installed is not {training.name} (its {algorithm} is {installed}): "
+                 f"install the training APK first\n"
                  f"  python3 scripts/android/build.py DISC --device {serial} --instrument-only")
 
     # launch.env is put back as it was, so the run leaves the app as it found it.
@@ -220,7 +272,7 @@ def main():
                          encoding="utf-8", newline="\n")
     before = set(shell(f"ls {files}/logs", False).split())
     print(f"{package} on {serial}; the counts go to {remote}", flush=True)
-    print(f"  the installed module is instrumented ({apk_path})", flush=True)
+    print(f"  the installed APK is the training build ({apk_path})", flush=True)
     print(f"  play the scene: the run ends itself at retrace {args.retraces}", flush=True)
     completed, raw = False, []
     try:

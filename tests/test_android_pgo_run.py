@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """The on-device PGO run's launch settings and its app; no device or game."""
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -118,6 +119,54 @@ class InstalledModule(unittest.TestCase):
 
     def test_no_answer_is_not_installed(self):
         self.assertIsNone(pgo.installed_apk(""))
+
+
+class TrainingApk(unittest.TestCase):
+    """The training APK beside the build is the one the phone must have installed,
+    so nothing large is pulled over adb to look inside it."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.out = Path(self.tmp.name) / "build/android/pgo-sea"
+
+    def test_the_build_s_training_apk_beside_the_run_is_used(self):
+        apk = self.out.parent / pgo.TRAINING_APK
+        apk.parent.mkdir(parents=True)
+        apk.write_bytes(b"")
+        self.assertEqual(pgo.find_training_apk(None, self.out), apk)
+
+    def test_an_explicit_apk_wins(self):
+        self.assertEqual(pgo.find_training_apk("/tmp/other.apk", self.out), Path("/tmp/other.apk"))
+
+    def test_without_one_there_is_nothing_to_compare(self):
+        self.assertIsNone(pgo.find_training_apk(None, self.out))
+
+
+class Digest(unittest.TestCase):
+    """The phone hashes its own copy of the APK; the training APK is hashed here."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.file = Path(self.tmp.name) / "app.apk"
+        self.file.write_bytes(b"apk" * 1000)
+
+    def test_a_sha256sum_answer_is_read(self):
+        digest = hashlib.sha256(b"apk" * 1000).hexdigest()
+        self.assertEqual(pgo.parse_digest(f"{digest}  /data/app/base.apk\n"), ("sha256", digest))
+
+    def test_an_md5sum_answer_is_read(self):
+        digest = hashlib.md5(b"apk" * 1000).hexdigest()
+        self.assertEqual(pgo.parse_digest(f"{digest} /data/app/base.apk\n"), ("md5", digest))
+
+    def test_an_answer_that_is_not_a_digest_is_not_read(self):
+        self.assertIsNone(pgo.parse_digest(""))
+        self.assertIsNone(pgo.parse_digest("/system/bin/sh: sha256sum: not found"))
+
+    def test_the_local_file_is_hashed_the_way_the_phone_hashes_its_own(self):
+        self.assertEqual(pgo.file_digest(self.file, "sha256"), hashlib.sha256(b"apk" * 1000).hexdigest())
+        self.assertEqual(pgo.file_digest(self.file, "md5"), hashlib.md5(b"apk" * 1000).hexdigest())
 
 
 if __name__ == "__main__":
