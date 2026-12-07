@@ -88,8 +88,7 @@ def build_provenance(out):
 
 
 def resolve_package(explicit, out):
-    """The app to run: --package, else the one the build in the directory above
-    the run's used, else the default."""
+    """The app the run talks to is the one the build was made as (--package)."""
     return explicit or build_provenance(out).get("package") or install.DEFAULT_PACKAGE
 
 
@@ -207,8 +206,11 @@ def main():
     parser.add_argument("--apk", type=Path,
                         help=f"the training APK the build made (default: {TRAINING_APK} beside --out's build)")
     parser.add_argument("--keep-remote", action="store_true", help="leave the run's directory on the device")
+    parser.add_argument("--preflight", action="store_true",
+                        help="run the install, digest and module checks and stop: confirm the phone is set up, "
+                             "without starting a scene")
     args = parser.parse_args()
-    if args.retraces <= 0:
+    if not args.preflight and args.retraces <= 0:
         parser.error("--retraces must be a retrace count: the run ends when the host reaches it")
 
     package = resolve_package(args.package, args.out)
@@ -261,6 +263,11 @@ def main():
         sys.exit(f"the APK {package} has installed is not {training.name} (its {algorithm} is {installed}): "
                  f"install the training APK first\n"
                  f"  python3 scripts/android/build.py DISC --device {serial} --instrument-only")
+
+    if args.preflight:
+        print(f"preflight OK: {package} on {serial} has {training.name} installed "
+              f"({apk_path}, {algorithm})", flush=True)
+        return
 
     # The session log travels beside the counts, so it says which build they
     # came from: the APK's name and the digest the phone's copy was verified at.

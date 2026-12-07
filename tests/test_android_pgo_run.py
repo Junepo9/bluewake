@@ -242,14 +242,17 @@ class PreFlight(unittest.TestCase):
     def training_digest(self):
         return hashlib.sha256(self.training.read_bytes()).hexdigest()
 
-    def run_script(self, installed="/data/app/~~abc==/dev.bluewake.BlueWake/base.apk", sha256=None, md5=""):
+    def run_script(self, installed="/data/app/~~abc==/dev.bluewake.BlueWake/base.apk", sha256=None, md5="",
+                   preflight=False):
         if sha256 is None:
             sha256 = self.training_digest() if self.training.exists() else "f" * 64
         env = dict(os.environ, FAKE_STATE=str(self.state), FAKE_INSTALLED=installed,
                    FAKE_SHA256=sha256, FAKE_MD5=md5)
-        return subprocess.run([sys.executable, str(REPO / "scripts/android/pgo_run.py"),
-                               "--adb", str(self.adb), "--serial", "FAKE", "--out", str(self.out)],
-                              capture_output=True, text=True, env=env, cwd=REPO, timeout=180)
+        command = [sys.executable, str(REPO / "scripts/android/pgo_run.py"),
+                   "--adb", str(self.adb), "--serial", "FAKE", "--out", str(self.out)]
+        if preflight:
+            command.append("--preflight")
+        return subprocess.run(command, capture_output=True, text=True, env=env, cwd=REPO, timeout=180)
 
     def adb_commands(self):
         return (self.state / "log").read_text().splitlines()
@@ -308,6 +311,28 @@ class PreFlight(unittest.TestCase):
         done = self.run_script()
         self.assertIn("the training APK is not there", done.stderr)
         self.assertEqual([c for c in self.adb_commands() if c.startswith("shell pm path")], [])
+
+    def test_preflight_stops_after_the_checks_without_starting_a_scene(self):
+        done = self.run_script(preflight=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("preflight OK", done.stdout)
+        commands = self.adb_commands()
+        self.assertTrue(any(c.startswith("shell pm path ") for c in commands))
+        self.assertTrue(any(c.startswith("shell sha256sum ") for c in commands))
+        self.assertEqual([c for c in commands if "am start" in c], [], "no scene is started")
+        self.assertEqual([c for c in commands if c.startswith("pull ")], [], "nothing is pulled over adb")
+        self.assertFalse((self.out / "session.log").exists(), "no scene, so no session log")
+
+    def test_preflight_refuses_another_apk_on_the_phone(self):
+        done = self.run_script(sha256="0" * 64, preflight=True)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("is not WindWakerRecomp-training.apk", done.stderr)
+        self.assertNotIn("preflight OK", done.stdout)
+
+    def test_preflight_refuses_a_phone_that_cannot_hash(self):
+        done = self.run_script(sha256="", md5="", preflight=True)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("could not hash", done.stderr)
 
 
 if __name__ == "__main__":
